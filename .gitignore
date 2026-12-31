@@ -1,0 +1,5 @@
+/target
+/dist
+/build
+.alma-snapshots
+.DS_Store

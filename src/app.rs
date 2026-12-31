@@ -164,46 +164,48 @@ impl ReaderApp {
         }
         let kind = self.update_state.kind;
         let txt = self.update_state.status_text.clone();
-        let has_long = txt.chars().count() > 52;
-        let short_txt = if has_long { format!("{}…", txt.chars().take(50).collect::<String>()) } else { txt.clone() };
+        let has_long = txt.chars().count() > 56;
+        let short_txt = if has_long { format!("{}…", txt.chars().take(54).collect::<String>()) } else { txt.clone() };
         let surf = ui.theme().surface;
-        ui.row().w_fill().bg(surf).px(16.0).py(6.0).items_center().justify_between().gap(10.0).children(|ui| {
-            let r = ui.text(short_txt).text_size(12).truncate().response();
-            if has_long {
-                ui.tooltip(&r, txt.clone());
-            }
-            ui.row().items_center().gap(8.0).children(|ui| {
-                match kind {
-                    UpdateUiKind::Available => {
-                        if ui.button("立即升级").primary().small().clicked() {
-                            self.start_update_download();
-                        }
-                        if ui.button("稍后").ghost().small().clicked() {
-                            self.update_state.kind = UpdateUiKind::Hidden;
-                        }
-                    }
-                    UpdateUiKind::Running => {
-                        ui.button("升级中…").outline().small().disabled(true);
-                    }
-                    UpdateUiKind::Checking => {}
-                    UpdateUiKind::ReadyRestart => {
-                        if ui.button("重启并升级").primary().small().clicked() {
-                            self.restart_to_updated_app();
-                        }
-                        if ui.button("稍后重启").ghost().small().clicked() {
-                            self.update_state.kind = UpdateUiKind::Hidden;
-                        }
-                    }
-                    UpdateUiKind::Failed => {
-                        if ui.button("重试").outline().small().clicked() {
-                            self.start_update_download();
-                        }
-                        if ui.button("关闭提示").ghost().small().clicked() {
-                            self.update_state.kind = UpdateUiKind::Hidden;
-                        }
-                    }
-                    UpdateUiKind::Hidden => {}
+        ui.row().w_fill().px(16.0).pb(6.0).children(|ui| {
+            ui.row().w_fill().bg(surf).rounded(8.0).px(12.0).py(6.0).items_center().justify_between().gap(12.0).children(|ui| {
+                let r = ui.text(short_txt).text_size(13).truncate().response();
+                if has_long {
+                    ui.tooltip(&r, txt.clone());
                 }
+                ui.row().items_center().gap(8.0).children(|ui| {
+                    match kind {
+                        UpdateUiKind::Available => {
+                            if ui.button("立即升级").primary().small().clicked() {
+                                self.start_update_download();
+                            }
+                            if ui.button("稍后").ghost().small().clicked() {
+                                self.update_state.kind = UpdateUiKind::Hidden;
+                            }
+                        }
+                        UpdateUiKind::Running => {
+                            ui.button("升级中…").outline().small().disabled(true);
+                        }
+                        UpdateUiKind::Checking => {}
+                        UpdateUiKind::ReadyRestart => {
+                            if ui.button("重启并升级").primary().small().clicked() {
+                                self.restart_to_updated_app();
+                            }
+                            if ui.button("稍后重启").ghost().small().clicked() {
+                                self.update_state.kind = UpdateUiKind::Hidden;
+                            }
+                        }
+                        UpdateUiKind::Failed => {
+                            if ui.button("重试").outline().small().clicked() {
+                                self.start_update_download();
+                            }
+                            if ui.button("关闭提示").ghost().small().clicked() {
+                                self.update_state.kind = UpdateUiKind::Hidden;
+                            }
+                        }
+                        UpdateUiKind::Hidden => {}
+                    }
+                });
             });
         });
     }
@@ -285,7 +287,6 @@ impl App for ReaderApp {
             let root_bg = ui.theme().background;
             ui.column().w_fill().h_fill().bg(root_bg).children(|ui| {
                 self.draw_top_bar(ui);
-                self.draw_update_banner(ui);
                 ui.row().w_fill().h_fill().items_stretch().gap(0.0).children(|ui| {
                     if self.show_left {
                         self.draw_left_sidebar(ui);

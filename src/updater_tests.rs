@@ -296,7 +296,12 @@ fn ui_update_banner_hidden_by_default_and_only_appears_below_topbar_on_new_versi
     let btn_y0 = h.ctx.accessibility().nodes.iter().find_map(|(_, n)| {
         if n.label() == Some("立即升级") { n.bounds().map(|r| r.y0) } else { None }
     }).expect("立即升级按钮 bounds");
-    assert!(btn_y0 >= 47.5, "升级横幅必须在 48px 顶栏下方，不能压顶栏：btn_y0={btn_y0}");
+    assert!(btn_y0 >= 48.0, "升级横幅必须在 48px 顶栏下方，不能压顶栏：btn_y0={btn_y0}");
+    // 加入横幅后底部「连读」控件必须仍在窗口可视高度内不被挤出去
+    let bottom_y1 = h.ctx.accessibility().nodes.iter().find_map(|(_, n)| {
+        if n.label() == Some("朗读本页") { n.bounds().map(|r| r.y1) } else { None }
+    }).expect("底部朗读本页 bounds");
+    assert!(bottom_y1 <= 820.5, "横幅不能把底部工具条挤出窗口：朗读本页 y1={bottom_y1}");
 
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -89,6 +89,8 @@ impl ReaderApp {
                 });
             }
 
+            self.draw_update_banner(ui);
+
             ui.scroll().w_fill().h_fill().children(|ui| {
                 if is_parallel {
                     self.draw_parallel_compare(ui);

@@ -285,6 +285,11 @@ impl ReaderApp {
 
     pub fn tick(&mut self, viewport_w: f32, viewport_h: f32) {
         self.last_viewport = (viewport_w, viewport_h);
+        self.poll_update_events();
+        if !self.update_auto_checked && self.update_started_at.elapsed().as_millis() >= 5000 {
+            self.update_auto_checked = true;
+            self.start_update_check(true);
+        }
 
         if self.book.is_some() {
             self.ensure_page_current();
@@ -711,5 +716,126 @@ mod tests {
         assert!(!app.search_active, "PDF 增量搜索应在有限 tick 内完成");
         assert!(!app.search_hits.is_empty(), "PDF 搜索「雨」应找到匹配");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+}
+
+impl ReaderApp {
+    pub fn update_is_busy(&self) -> bool {
+        matches!(
+            self.update_state.kind,
+            crate::updater::UpdateUiKind::Checking | crate::updater::UpdateUiKind::Running
+        ) || (!self.update_auto_checked && self.update_started_at.elapsed().as_secs() < 6)
+    }
+
+    fn ensure_update_worker(&mut self) {
+        if self.update_cmd_tx.is_some() {
+            return;
+        }
+        let h = crate::updater::spawn_update_worker(self.data_dir.clone());
+        self.update_cmd_tx = Some(h.cmd_tx);
+        self.update_event_rx = Some(h.event_rx);
+    }
+
+    pub fn start_update_check(&mut self, silent: bool) {
+        self.ensure_update_worker();
+        if !silent {
+            self.update_manual_check = true;
+            self.update_state.kind = crate::updater::UpdateUiKind::Checking;
+            self.update_state.status_text = "正在检查更新…".to_string();
+            self.update_state.pct = 0;
+        }
+        if let Some(tx) = &self.update_cmd_tx {
+            let _ = tx.send(crate::updater::UpdateCommand::Check { silent });
+        }
+    }
+
+    pub fn start_update_download(&mut self) {
+        self.ensure_update_worker();
+        self.update_state.kind = crate::updater::UpdateUiKind::Running;
+        self.update_state.status_text = "准备下载升级包…".to_string();
+        self.update_state.pct = 1;
+        if let Some(tx) = &self.update_cmd_tx {
+            let _ = tx.send(crate::updater::UpdateCommand::StartUpgrade);
+        }
+        self.toast("开始升级：优先增量包，增量不行自动改用完整包");
+    }
+
+    pub fn poll_update_events(&mut self) {
+        let mut pending = Vec::new();
+        if let Some(rx) = &self.update_event_rx {
+            for ev in rx.try_iter() {
+                pending.push(ev);
+            }
+        }
+        for ev in pending {
+            self.apply_update_event(ev);
+        }
+    }
+
+    pub fn apply_update_event(&mut self, ev: crate::updater::UpdateEvent) {
+        use crate::updater::{UpdateEvent, UpdateUiKind};
+        match ev {
+            UpdateEvent::Checking { silent } => {
+                if !silent {
+                    self.update_state.kind = UpdateUiKind::Checking;
+                    self.update_state.status_text = "正在检查更新…".to_string();
+                }
+            }
+            UpdateEvent::UpToDate { silent, .. } => {
+                if !self.update_manual_check {
+                    // 静默检查保持隐身
+                }
+                if !silent || self.update_manual_check {
+                    if self.update_state.kind == UpdateUiKind::Checking || self.update_manual_check {
+                        self.toast("当前已是最新版本");
+                    }
+                    self.update_manual_check = false;
+                }
+                self.update_state.kind = UpdateUiKind::Hidden;
+            }
+            UpdateEvent::Available { version, summary, .. } => {
+                self.update_manual_check = false;
+                self.update_state.kind = UpdateUiKind::Available;
+                self.update_state.target_version = version.clone();
+                self.update_state.summary = summary.clone();
+                self.update_state.status_text = format!("新版本 v{version} · {summary}");
+                self.update_state.pct = 0;
+            }
+            UpdateEvent::Progress { stage, pct } => {
+                self.update_state.kind = UpdateUiKind::Running;
+                self.update_state.status_text = format!("{stage} {pct}%");
+                self.update_state.pct = pct;
+            }
+            UpdateEvent::Notice { text } => {
+                self.toast(&text);
+            }
+            UpdateEvent::ReadyRestart { version, app_path, used_full, bytes_downloaded } => {
+                self.update_manual_check = false;
+                self.update_state.kind = UpdateUiKind::ReadyRestart;
+                self.update_state.target_version = version.clone();
+                self.update_state.app_path = Some(app_path);
+                let way = if used_full { "完整包" } else { "增量" };
+                let sz = if bytes_downloaded > 0 { format!(" · {}", crate::updater::fmt_size(bytes_downloaded)) } else { String::new() };
+                self.update_state.status_text = format!("v{version} 已就绪（{way}{sz}）");
+                self.toast("新版本已校验并换入，点击「重启并升级」即可生效");
+            }
+            UpdateEvent::Failed { message, silent } => {
+                self.update_manual_check = false;
+                if silent {
+                    return;
+                }
+                self.update_state.kind = UpdateUiKind::Failed;
+                self.update_state.status_text = format!("升级未完成：{message}");
+            }
+        }
+    }
+
+    pub fn restart_to_updated_app(&mut self) {
+        if let Some(path) = self.update_state.app_path.clone() {
+            self.close_cleanup();
+            crate::updater::spawn_new_binary_after_exit(&path);
+            std::process::exit(0);
+        }
     }
 }

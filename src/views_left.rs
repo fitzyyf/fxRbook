@@ -123,6 +123,7 @@ impl ReaderApp {
         let mut open_id: Option<String> = None;
 
         ui.column().w_fill().h_fill().bg(bg).children(|ui| {
+            self.draw_update_banner(ui);
             let bar = ui.title_bar_insets();
             ui.row().w_fill().pl(bar.left + 28.0).pr(bar.right + 28.0).pt(bar.height.max(20.0)).pb(12.0).items_center().justify_between().drag_window().children(|ui| {
                 ui.column().gap(4.0).children(|ui| {
@@ -131,6 +132,21 @@ impl ReaderApp {
                     ui.text("PDF / EPUB 原生阅读 · 有声书多角色伴读 · 随读随译").text_size(13).muted();
                 });
                 ui.row().gap(10.0).items_center().children(|ui| {
+                    use crate::updater::UpdateUiKind;
+                    let has_target = !self.update_state.target_version.is_empty();
+                    let lbl = match self.update_state.kind {
+                        UpdateUiKind::Available => format!("升级 v{}", self.update_state.target_version),
+                        UpdateUiKind::Hidden if has_target => format!("升级 v{}", self.update_state.target_version),
+                        UpdateUiKind::Checking => "检查中…".to_string(),
+                        _ => "检查更新".to_string(),
+                    };
+                    if ui.button(lbl).outline().small().clicked() {
+                        if self.update_state.kind == UpdateUiKind::Available || (self.update_state.kind == UpdateUiKind::Hidden && has_target) {
+                            self.start_update_download();
+                        } else {
+                            self.start_update_check(false);
+                        }
+                    }
                     if ui.button("导入 PDF / EPUB").primary().clicked() {
                         trigger_open_dialog(ui);
                     }

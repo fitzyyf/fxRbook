@@ -27,3 +27,10 @@ pub mod edge_tts;
 pub mod pdf_ocr_bg;
 #[cfg(test)]
 mod regression_tests;
+pub mod delta;
+pub mod updater_net;
+pub mod updater;
+
+#[cfg(test)]
+mod updater_tests;
+pub mod updater_ablation;

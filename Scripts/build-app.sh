@@ -14,6 +14,7 @@ python3 Scripts/make_icon.py >/dev/null
 echo "==> 2/4 cargo build --release"
 cargo build --release --bin fxrbook
 
+VERSION="${FXR_VERSION:-$(grep '^version = ' Cargo.toml | head -1 | cut -d'"' -f2)}"
 APP_DIR="dist/阅伴.app"
 echo "==> 3/4 组装 $APP_DIR"
 rm -rf "$APP_DIR"
@@ -22,7 +23,7 @@ cp target/release/fxrbook "$APP_DIR/Contents/MacOS/fxrbook"
 cp build/AppIcon.icns "$APP_DIR/Contents/Resources/AppIcon.icns"
 cp assets/fonts/OFL.txt "$APP_DIR/Contents/Resources/OFL.txt" 2>/dev/null || true
 
-cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
+cat > "$APP_DIR/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -44,9 +45,9 @@ cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.1.0</string>
+    <string>${VERSION}</string>
     <key>CFBundleVersion</key>
-    <string>0.1.0</string>
+    <string>${VERSION}</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>NSHighResolutionCapable</key>

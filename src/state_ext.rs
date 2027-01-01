@@ -286,6 +286,9 @@ impl ReaderApp {
     pub fn tick(&mut self, viewport_w: f32, viewport_h: f32) {
         self.last_viewport = (viewport_w, viewport_h);
         self.poll_update_events();
+        self.poll_ext_events();
+        self.poll_icloud_changes();
+        self.poll_zlib_events();
         if !self.update_auto_checked && self.update_started_at.elapsed().as_millis() >= 5000 {
             self.update_auto_checked = true;
             self.start_update_check(true);
@@ -746,8 +749,17 @@ impl ReaderApp {
             self.update_state.pct = 0;
         }
         if let Some(tx) = &self.update_cmd_tx {
-            let _ = tx.send(crate::updater::UpdateCommand::Check { silent });
+            let _ = tx.send(crate::updater::UpdateCommand::Check { silent, include_preview: self.settings.update_include_preview });
         }
+    }
+
+    pub fn toggle_update_channel(&mut self) {
+        self.settings.update_include_preview = !self.settings.update_include_preview;
+        self.save_settings_now();
+        self.update_state.target_version.clear();
+        self.update_state.summary.clear();
+        self.update_state.kind = crate::updater::UpdateUiKind::Hidden;
+        self.start_update_check(false);
     }
 
     pub fn start_update_download(&mut self) {

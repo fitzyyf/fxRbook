@@ -72,7 +72,8 @@ fn main() {
             let data_dir = PathBuf::from(arg_after(&args, "--data-dir").unwrap_or_else(|| "/tmp/fxr_e2e_upd_data".to_string()));
             let inject = args.iter().any(|a| a == "--inject-bad-delta");
             let cur = fxrbook::delta::app_version(&app).unwrap_or_else(|e| { eprintln!("{e}"); exit(2) });
-            let rel = match fxrbook::updater_net::fetch_latest_release() {
+            let include_preview = args.iter().any(|a| a == "--include-preview");
+            let rel = match fxrbook::updater_net::fetch_release_for_channel(include_preview) {
                 Ok(r) => r,
                 Err(e) => { eprintln!("fetch release failed: {e}"); exit(3); }
             };

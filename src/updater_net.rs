@@ -145,6 +145,78 @@ pub fn fetch_latest_release_from(url: &str) -> Result<GithubRelease, String> {
     Ok(GithubRelease { version: tag.trim_start_matches('v').to_string(), tag_name: tag, html_url, assets })
 }
 
+fn release_from_json(v: &serde_json::Value) -> Result<GithubRelease, String> {
+    let tag = v.get("tag_name").and_then(|x| x.as_str()).unwrap_or("").to_string();
+    if tag.is_empty() { return Err("Release 缺少 tag_name".to_string()); }
+    let html_url = v.get("html_url").and_then(|x| x.as_str()).unwrap_or("").to_string();
+    let mut assets = Vec::new();
+    if let Some(arr) = v.get("assets").and_then(|x| x.as_array()) {
+        for a in arr {
+            let name = a.get("name").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            let download_url = a.get("browser_download_url").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            let size = a.get("size").and_then(|x| x.as_u64()).unwrap_or(0);
+            if !name.is_empty() && !download_url.is_empty() {
+                assets.push(GithubAsset { name, download_url, size });
+            }
+        }
+    }
+    Ok(GithubRelease { version: tag.trim_start_matches('v').to_string(), tag_name: tag, html_url, assets })
+}
+
+pub fn channel_releases_api_url(include_preview: bool) -> String {
+    if let Ok(u) = std::env::var("FXR_UPDATE_API_URL") {
+        if !u.trim().is_empty() { return u; }
+    }
+    let _ = include_preview;
+    format!("https://api.github.com/repos/{DEFAULT_REPO}/releases?per_page=30")
+}
+
+pub fn fetch_release_for_channel(include_preview: bool) -> Result<GithubRelease, String> {
+    let url = channel_releases_api_url(include_preview);
+    fetch_release_from_channel(&url, include_preview)
+}
+
+/// 支持 GitHub /releases 列表或单个 Release 对象：
+/// - 稳定通道（include_preview=false）：只在非 draft、非 prerelease 中按 SemVer 选最高版本；
+/// - 含预览通道：在非 draft 中按 SemVer 选最高版本（同版本号正式版大于预览版，自动升级回正式稳定版）。
+pub fn fetch_release_from_channel(url: &str, include_preview: bool) -> Result<GithubRelease, String> {
+    let agent = agent_for_url(url, 20);
+    let resp = agent
+        .get(url)
+        .set("Accept", "application/vnd.github+json")
+        .set("Cache-Control", "no-cache")
+        .call()
+        .map_err(|e| format!("检查更新网络请求失败：{e}"))?;
+    let v: serde_json::Value = resp.into_json().map_err(|e| format!("解析 Release 信息失败：{e}"))?;
+    if v.is_object() {
+        if v.get("draft").and_then(|x| x.as_bool()).unwrap_or(false) {
+            return Err("该 Release 仍为草稿".to_string());
+        }
+        if !include_preview && v.get("prerelease").and_then(|x| x.as_bool()).unwrap_or(false) {
+            return Err("该版本为预览版，当前为稳定版更新通道".to_string());
+        }
+        return release_from_json(&v);
+    }
+    if let Some(arr) = v.as_array() {
+        let mut best: Option<GithubRelease> = None;
+        for item in arr {
+            if item.get("draft").and_then(|x| x.as_bool()).unwrap_or(false) { continue; }
+            if !include_preview && item.get("prerelease").and_then(|x| x.as_bool()).unwrap_or(false) { continue; }
+            if let Ok(rel) = release_from_json(item) {
+                let replace = match &best {
+                    None => true,
+                    Some(b) => crate::updater::version_is_newer(&b.version, &rel.version),
+                };
+                if replace { best = Some(rel); }
+            }
+        }
+        return best.ok_or_else(|| {
+            if include_preview { "Release 列表中暂无可用版本".to_string() } else { "Release 列表中暂无正式稳定版".to_string() }
+        });
+    }
+    Err("Release 接口返回格式异常".to_string())
+}
+
 pub fn fetch_update_manifest(rel: &GithubRelease) -> Option<UpdateManifest> {
     let asset = rel.assets.iter().find(|a| a.name == "update-manifest.json")?;
     let agent = agent_for_url(&asset.download_url, 15);

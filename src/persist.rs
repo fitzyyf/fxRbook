@@ -47,6 +47,8 @@ pub struct Settings {
     pub show_right_panel: bool,
     #[serde(default)]
     pub show_left_toc: bool,
+    #[serde(default)]
+    pub update_include_preview: bool,
 }
 
 fn default_font_size() -> f32 {
@@ -85,6 +87,7 @@ impl Default for Settings {
             role_voices: HashMap::new(),
             show_right_panel: true,
             show_left_toc: false,
+            update_include_preview: false,
         }
     }
 }
@@ -169,6 +172,7 @@ pub fn atomic_write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), Str
     let tmp = path.with_extension(format!("json.tmp-{}", std::process::id()));
     std::fs::write(&tmp, &data).map_err(|e| format!("写入临时文件失败：{e}"))?;
     std::fs::rename(&tmp, path).map_err(|e| format!("替换文件失败：{e}"))?;
+    crate::icloud_store::record_self_write(path);
     Ok(())
 }
 
@@ -180,19 +184,19 @@ pub fn load_json_or_default<T: for<'de> Deserialize<'de> + Default>(path: &Path)
 }
 
 pub fn save_settings(data_dir: &Path, s: &Settings) -> Result<(), String> {
-    atomic_write_json(&data_dir.join("settings.json"), s)
+    atomic_write_json(&crate::icloud_store::state_file_path(data_dir, "settings.json"), s)
 }
 
 pub fn load_settings(data_dir: &Path) -> Settings {
-    load_json_or_default(&data_dir.join("settings.json"))
+    load_json_or_default(&crate::icloud_store::state_file_path(data_dir, "settings.json"))
 }
 
 pub fn save_library(data_dir: &Path, entries: &[LibraryEntry]) -> Result<(), String> {
-    atomic_write_json(&data_dir.join("library.json"), &entries)
+    atomic_write_json(&crate::icloud_store::state_file_path(data_dir, "library.json"), &entries)
 }
 
 pub fn load_library(data_dir: &Path) -> Vec<LibraryEntry> {
-    load_json_or_default(&data_dir.join("library.json"))
+    load_json_or_default(&crate::icloud_store::state_file_path(data_dir, "library.json"))
 }
 
 #[cfg(test)]

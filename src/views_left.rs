@@ -132,6 +132,12 @@ impl ReaderApp {
                     ui.text("PDF / EPUB 原生阅读 · 有声书多角色伴读 · 随读随译").text_size(13).muted();
                 });
                 ui.row().gap(10.0).items_center().children(|ui| {
+                    if ui.button("Z-Library 找书").outline().small().clicked() {
+                        self.open_zlib_page();
+                    }
+                    if ui.button("笔记与云同步").outline().small().clicked() {
+                        self.open_sync_page();
+                    }
                     use crate::updater::UpdateUiKind;
                     let has_target = !self.update_state.target_version.is_empty();
                     let lbl = match self.update_state.kind {
@@ -146,6 +152,12 @@ impl ReaderApp {
                         } else {
                             self.start_update_check(false);
                         }
+                    }
+                    let ch_lbl = if self.settings.update_include_preview { "更新:含预览" } else { "更新:稳定版" };
+                    let ch_resp = ui.button(ch_lbl).ghost().small().response();
+                    ui.tooltip(&ch_resp, "更新通道：稳定版只收正式稳定版；含预览版也收预览版。预览版发布后，正式稳定版一出来即可自动升级回稳定版。");
+                    if ch_resp.clicked() {
+                        self.toggle_update_channel();
                     }
                     if ui.button("导入 PDF / EPUB").primary().clicked() {
                         trigger_open_dialog(ui);

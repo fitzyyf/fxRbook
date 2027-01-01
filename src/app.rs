@@ -280,9 +280,24 @@ impl App for ReaderApp {
                 }
             }
         }
+        let notes_chosen: Option<Vec<std::path::PathBuf>> = match ui.file_dialog_outcome("weread_notes_dialog") {
+            Some(FileDialogOutcome::Chosen(paths)) => Some(paths.to_vec()),
+            _ => None,
+        };
+        if let Some(paths) = notes_chosen {
+            if let Some(first) = paths.into_iter().next() {
+                self.start_import_weread_notes(first);
+            }
+        }
 
         if self.book.is_none() {
-            self.draw_shelf_page(ui);
+            if self.zlib_page_open {
+                self.draw_zlib_page(ui);
+            } else if self.sync_page_open {
+                self.draw_sync_page(ui);
+            } else {
+                self.draw_shelf_page(ui);
+            }
         } else {
             let root_bg = ui.theme().background;
             ui.column().w_fill().h_fill().bg(root_bg).children(|ui| {
@@ -309,7 +324,10 @@ impl App for ReaderApp {
             || self.ocr_working
             || self.toast.is_some()
             || self.speaker_scan_active
-            || self.update_is_busy();
+            || self.update_is_busy()
+            || self.ext_sync_busy
+            || self.ext_qr_session.is_some()
+            || self.zlib_is_busy();
         if needs_timer {
             ui.request_repaint_after(Duration::from_millis(if tts_playing { 40 } else { 90 }));
         }

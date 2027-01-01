@@ -12,8 +12,10 @@ cd "$ROOT"
 RAW_VER="${1:-}"
 TITLE="${2:-版本更新}"
 DRY_RUN=0
+PRERELEASE=0
 for a in "$@"; do
   if [ "$a" = "--dry-run" ]; then DRY_RUN=1; fi
+  if [ "$a" = "--prerelease" ]; then PRERELEASE=1; fi
 done
 
 if [ -z "$RAW_VER" ] || [[ "$RAW_VER" == --* ]]; then
@@ -25,6 +27,18 @@ TAG="v${VERSION}"
 WORK="$(mktemp -d /tmp/fxr_release_XXXXXX)"
 trap 'rm -rf "$WORK"' EXIT
 
+run_timeout() {
+  python3 - "$@" <<'PY'
+import subprocess, sys
+t = int(sys.argv[1])
+try:
+    r = subprocess.run(sys.argv[2:], timeout=t)
+    sys.exit(r.returncode)
+except subprocess.TimeoutExpired:
+    sys.exit(124)
+PY
+}
+
 echo "==> 0/6 同步版本号到 Cargo.toml：${VERSION}"
 python3 - "$VERSION" <<'PY'
 import re, sys
@@ -32,14 +46,14 @@ from pathlib import Path
 v = sys.argv[1]
 p = Path('Cargo.toml')
 s = p.read_text(encoding='utf-8')
-s = re.sub(r'^version = "[0-9]+\.[0-9]+\.[0-9]+"', f'version = "{v}"', s, count=1, flags=re.M)
+s = re.sub(r'^version = "[^"]+"', f'version = "{v}"', s, count=1, flags=re.M)
 p.write_text(s, encoding='utf-8')
 PY
 
 echo "==> 1/6 全量测试 + 零警告编译检查"
 cargo test --lib
 cargo check --all-targets > "$WORK/check.log" 2>&1
-W_COUNT=$(grep -c '^warning' "$WORK/check.log" || true)
+W_COUNT=$( { grep '^warning:' "$WORK/check.log" || true; } | { grep -v 'generated' || true; } | wc -l | tr -d ' ')
 if [ "$W_COUNT" != "0" ]; then
   echo "存在 $W_COUNT 条编译警告，拒绝发版：" >&2
   grep -A 4 '^warning' "$WORK/check.log" | head -30 >&2
@@ -80,7 +94,28 @@ if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
       echo "  跳过 ${PVER}：未找到旧完整包资产"
       continue
     fi
-    gh release download "$PTAG" --repo "$REPO" --pattern "$FULL_ASSET" --dir "$PDIR" --clobber
+    CACHE_DIR="$HOME/.cache/fxrbook-baseline-zips/${PTAG}"
+    mkdir -p "$CACHE_DIR"
+    CACHED_ZIP="$CACHE_DIR/$FULL_ASSET"
+    if [ ! -s "$CACHED_ZIP" ]; then
+      DL_URL="https://github.com/${REPO}/releases/download/${PTAG}/${FULL_ASSET}"
+      PROXY_URL="$(git config --get http.https://github.com.proxy || true)"
+      if [ -n "$PROXY_URL" ]; then
+        if ! curl -fL --connect-timeout 15 --max-time 200 --speed-limit 20480 --speed-time 25 -x "$PROXY_URL" -o "$CACHED_ZIP.part" "$DL_URL"; then
+          rm -f "$CACHED_ZIP.part"
+          echo "  skip baseline ${PVER}: download timeout (release continues, client falls back to full zip)"
+          continue
+        fi
+      else
+        if ! curl -fL --connect-timeout 15 --max-time 200 --speed-limit 20480 --speed-time 25 -o "$CACHED_ZIP.part" "$DL_URL"; then
+          rm -f "$CACHED_ZIP.part"
+          echo "  skip baseline ${PVER}: download timeout (release continues, client falls back to full zip)"
+          continue
+        fi
+      fi
+      mv "$CACHED_ZIP.part" "$CACHED_ZIP"
+    fi
+    cp "$CACHED_ZIP" "$PDIR/$FULL_ASSET"
     mkdir -p "$PDIR/unz"
     ditto -x -k "$PDIR/$FULL_ASSET" "$PDIR/unz"
     OLD_APP=""
@@ -170,13 +205,13 @@ fi
 echo "==> 5/6 提交代码并推送 main 与标签 $TAG"
 git add -A
 git diff --cached --quiet || git commit -m "release: ${TAG} — ${TITLE}"
-git push origin main
+git -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=30 push origin main
 if git rev-parse "$TAG" >/dev/null 2>&1; then
   git tag -f "$TAG"
 else
   git tag "$TAG"
 fi
-git push origin "$TAG"
+git -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=30 push origin "$TAG"
 
 echo "==> 6/6 创建/更新 GitHub Release"
 ARGS=()
@@ -184,11 +219,20 @@ for f in "$ASSETS_DIR"/*; do
   [ -f "$f" ] && ARGS+=("$f")
 done
 
-if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
-  gh release upload "$TAG" "${ARGS[@]}" --repo "$REPO" --clobber
-  gh release edit "$TAG" --repo "$REPO" --title "阅伴 ${TAG} — ${TITLE}" --notes-file "$WORK/release_notes.md"
+if [ "$PRERELEASE" = "1" ]; then
+  if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+    run_timeout 600 gh release upload "$TAG" "${ARGS[@]}" --repo "$REPO" --clobber
+    run_timeout 60 gh release edit "$TAG" --repo "$REPO" --title "阅伴 ${TAG} — ${TITLE}（预览版）" --notes-file "$WORK/release_notes.md" --prerelease=true --latest=false
+  else
+    run_timeout 600 gh release create "$TAG" "${ARGS[@]}" --repo "$REPO" --title "阅伴 ${TAG} — ${TITLE}（预览版）" --notes-file "$WORK/release_notes.md" --prerelease=true
+  fi
 else
-  gh release create "$TAG" "${ARGS[@]}" --repo "$REPO" --title "阅伴 ${TAG} — ${TITLE}" --notes-file "$WORK/release_notes.md"
+  if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+    run_timeout 600 gh release upload "$TAG" "${ARGS[@]}" --repo "$REPO" --clobber
+    run_timeout 60 gh release edit "$TAG" --repo "$REPO" --title "阅伴 ${TAG} — ${TITLE}" --notes-file "$WORK/release_notes.md" --prerelease=false --latest=true
+  else
+    run_timeout 600 gh release create "$TAG" "${ARGS[@]}" --repo "$REPO" --title "阅伴 ${TAG} — ${TITLE}" --notes-file "$WORK/release_notes.md" --latest=true
+  fi
 fi
 
 gh release view "$TAG" --repo "$REPO" --json url,assets

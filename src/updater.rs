@@ -44,21 +44,58 @@ pub fn fmt_size(bytes: u64) -> String {
     }
 }
 
-fn parse_ver(v: &str) -> Vec<u64> {
-    v.trim()
-        .trim_start_matches('v')
-        .split(['.', '-', '+'])
-        .map(|seg| seg.parse::<u64>().unwrap_or(0))
-        .collect()
+use std::cmp::Ordering;
+
+/// 解析 SemVer：主版本号 + 预发布标识列表（+build 元数据按规范忽略）
+fn parse_semver(v: &str) -> ([u64; 3], Vec<String>) {
+    let t = v.trim().trim_start_matches('v');
+    let t = t.split('+').next().unwrap_or(t);
+    let (core_s, pre_s) = match t.split_once('-') {
+        Some((c, p)) => (c, p),
+        None => (t, ""),
+    };
+    let mut core = [0u64; 3];
+    for (i, seg) in core_s.split('.').take(3).enumerate() {
+        core[i] = seg.parse::<u64>().unwrap_or(0);
+    }
+    let pre = if pre_s.is_empty() { Vec::new() } else { pre_s.split('.').map(|s| s.to_string()).collect() };
+    (core, pre)
+}
+
+fn cmp_pre_id(a: &str, b: &str) -> Ordering {
+    match (a.parse::<u64>(), b.parse::<u64>()) {
+        (Ok(na), Ok(nb)) => na.cmp(&nb),
+        (Ok(_), Err(_)) => Ordering::Less,     // 数字标识优先级低于字母标识
+        (Err(_), Ok(_)) => Ordering::Greater,
+        (Err(_), Err(_)) => a.cmp(b),
+    }
+}
+
+pub fn version_cmp(current: &str, target: &str) -> Ordering {
+    let (ca, pa) = parse_semver(current);
+    let (cb, pb) = parse_semver(target);
+    match ca.cmp(&cb) {
+        Ordering::Equal => {}
+        o => return o,
+    }
+    // 正式版 > 任何同版本号预发布版
+    match (pa.is_empty(), pb.is_empty()) {
+        (true, true) => return Ordering::Equal,
+        (true, false) => return Ordering::Greater,
+        (false, true) => return Ordering::Less,
+        (false, false) => {}
+    }
+    for (x, y) in pa.iter().zip(pb.iter()) {
+        match cmp_pre_id(x, y) {
+            Ordering::Equal => continue,
+            o => return o,
+        }
+    }
+    pa.len().cmp(&pb.len())
 }
 
 pub fn version_is_newer(current: &str, target: &str) -> bool {
-    let mut a = parse_ver(current);
-    let mut b = parse_ver(target);
-    let n = a.len().max(b.len());
-    a.resize(n, 0);
-    b.resize(n, 0);
-    b > a
+    version_cmp(current, target) == Ordering::Less
 }
 
 fn find_asset_by_name<'a>(rel: &'a GithubRelease, name: &str) -> Option<&'a updater_net::GithubAsset> {
@@ -137,7 +174,7 @@ pub enum UpdateEvent {
 
 #[derive(Debug, Clone)]
 pub enum UpdateCommand {
-    Check { silent: bool },
+    Check { silent: bool, include_preview: bool },
     StartUpgrade,
 }
 
@@ -441,6 +478,7 @@ fn fs_extra_copy(src: &Path, dst: &Path) -> Result<(), std::io::Error> {
 
 struct WorkerState {
     cached: Option<(GithubRelease, Option<UpdateManifest>, ResolvedPlan)>,
+    last_include_preview: bool,
 }
 
 pub struct UpdateHandle {
@@ -454,12 +492,13 @@ pub fn spawn_update_worker(data_dir: PathBuf) -> UpdateHandle {
     std::thread::Builder::new()
         .name("fxr-update-worker".into())
         .spawn(move || {
-            let mut state = WorkerState { cached: None };
+            let mut state = WorkerState { cached: None, last_include_preview: false };
             while let Ok(cmd) = cmd_rx.recv() {
                 match cmd {
-                    UpdateCommand::Check { silent } => {
+                    UpdateCommand::Check { silent, include_preview } => {
+                        state.last_include_preview = include_preview;
                         let _ = ev_tx.send(UpdateEvent::Checking { silent });
-                        match fetch_and_plan(&mut state) {
+                        match fetch_and_plan(&mut state, include_preview) {
                             Ok(None) => {
                                 let _ = ev_tx.send(UpdateEvent::UpToDate { version: runtime_current_version(), silent });
                             }
@@ -481,14 +520,13 @@ pub fn spawn_update_worker(data_dir: PathBuf) -> UpdateHandle {
                     UpdateCommand::StartUpgrade => {
                         let resolved = match state.cached.clone() {
                             Some((_rel, _m, plan)) => Ok(plan),
-                            None => match fetch_and_plan(&mut state) {
-                                Ok(Some((plan, _, _, _))) => Ok(plan),
-                                Ok(None) => {
-                                    let _ = ev_tx.send(UpdateEvent::Failed { message: "当前已是最新版本".to_string(), silent: false });
-                                    continue;
-                                }
-                                Err(e) => Err(e),
-                            },
+                            None => {
+                                let inc = state.last_include_preview;
+                                fetch_and_plan(&mut state, inc).and_then(|opt| match opt {
+                                    Some((plan, _, _, _)) => Ok(plan),
+                                    None => Err("当前已是最新版本".to_string()),
+                                })
+                            }
                         };
                         let Ok(plan) = resolved else {
                             let _ = ev_tx.send(UpdateEvent::Failed { message: resolved.unwrap_err(), silent: false });
@@ -524,8 +562,8 @@ pub fn spawn_update_worker(data_dir: PathBuf) -> UpdateHandle {
     UpdateHandle { cmd_tx, event_rx }
 }
 
-fn fetch_and_plan(state: &mut WorkerState) -> Result<Option<(ResolvedPlan, String, u64, bool)>, String> {
-    let rel = updater_net::fetch_latest_release()?;
+fn fetch_and_plan(state: &mut WorkerState, include_preview: bool) -> Result<Option<(ResolvedPlan, String, u64, bool)>, String> {
+    let rel = updater_net::fetch_release_for_channel(include_preview)?;
     let manifest = updater_net::fetch_update_manifest(&rel);
     let cur = runtime_current_version();
     if !version_is_newer(&cur, &rel.version) {

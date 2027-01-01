@@ -34,3 +34,27 @@ pub mod updater;
 #[cfg(test)]
 mod updater_tests;
 pub mod updater_ablation;
+pub mod external_sync;
+pub mod zlib_client;
+pub mod zlib_ui;
+pub mod icloud_store;
+pub(crate) mod icloud_ui;
+pub(crate) mod views_sync;
+pub(crate) mod views_zlib;
+pub mod weread_api;
+pub mod sync_ui;
+
+#[cfg(test)]
+mod external_sync_tests;
+
+#[cfg(test)]
+mod icloud_ui_tests;
+
+#[cfg(test)]
+mod sync_selftest_tests;
+
+#[cfg(test)]
+mod zlib_ui_tests;
+
+#[cfg(test)]
+mod update_stable_tests;

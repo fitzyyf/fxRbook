@@ -150,7 +150,7 @@ PY
       rm -f "$D_PATH"
       echo "  警告：${PVER} -> ${VERSION} 增量自验未通过，已剔除该增量（用户将走全量）" >&2
     fi
-  done < <(gh release list --repo "$REPO" --limit 5 --exclude-drafts --json tagName --jq '.[].tagName' | grep -v "^${TAG}$" | head -2 || true)
+  done < <(gh release list --repo "$REPO" --limit 6 --exclude-drafts --json tagName --jq '.[].tagName' | grep -v "^${TAG}$" | head -3 || true)
 else
   echo "  gh 未登录，跳过增量生成（仅生成全量与空增量清单）"
 fi

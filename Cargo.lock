@@ -1060,7 +1060,7 @@ dependencies = [
 
 [[package]]
 name = "fxrbook"
-version = "0.2.7"
+version = "0.2.8-preview.1"
 dependencies = [
  "cpui",
  "crossbeam-channel",

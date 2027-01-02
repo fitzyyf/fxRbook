@@ -34,8 +34,11 @@ fn ui_single_next_page_and_compare_switch_placement() {
     println!("[heuristics] 下一页 labeled nodes = {next_buttons}");
     assert_eq!(next_buttons, 1, "全界面只应保留一个「下一页」按钮（副栏重复翻页图标已去掉）");
 
-    // 副栏新增统一「翻译对照」入口，底栏不再有重复「从此句读」按钮
-    assert!(h.has_label("双语") && h.has_label("对照"), "副栏应有统一三态对照选择（原文/双语/对照）");
+    // 底部胶囊工具条不再平铺次级设置；关闭右侧面板后点击「翻译」弹出翻译气泡可见三态按钮
+    app.show_right = false;
+    assert!(h.click_label(&mut app, "翻译", true), "点击底部工具条「翻译」按钮");
+    h.step(&mut app, 3, 20);
+    assert!(h.has_label("双语") && h.has_label("对照"), "翻译气泡内应有 原文/双语/对照 三态选择");
     assert!(!h.has_label("从此句读"), "底栏「从此句读」重复入口已移除");
 
     let _ = fs::remove_dir_all(&dir);

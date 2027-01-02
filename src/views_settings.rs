@@ -168,6 +168,16 @@ impl ReaderApp {
                                 }
                             });
                             ui.row().w(col_w - 28.0).items_center().gap(6.0).children(|ui| {
+                                ui.text("阅读字体").text_size(13).text_color(muted_fg).w(label_w);
+                                for (key, label, tip) in crate::theme::READING_FONT_OPTIONS {
+                                    let cur = self.settings.font_family == key;
+                                    let b = if cur { ui.button(label).primary().small() } else { ui.button(label).outline().small() };
+                                    if b.aria_label(format!("设置字体 {}", label)).tooltip(tip).clicked() && !cur {
+                                        self.set_reading_font(key);
+                                    }
+                                }
+                            });
+                            ui.row().w(col_w - 28.0).items_center().gap(6.0).children(|ui| {
                                 ui.text("阅读方式").text_size(13).text_color(muted_fg).w(label_w);
                                 for (m, label) in [(0u8, "分页"), (1u8, "双栏"), (2u8, "滑动")] {
                                     let cur = self.settings.read_layout_mode == m;

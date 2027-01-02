@@ -4,8 +4,48 @@
 use cpui::{Color, FontSpec, FontWeight, Theme};
 use serde::{Deserialize, Serialize};
 
+/// 阅读字体选项：(key, 按钮短名, tooltip 全称说明)。key "" 表示界面默认黑体。
+pub const READING_FONT_OPTIONS: [(&str, &str, &str); 5] = [
+    ("", "默认", "默认黑体（界面同字体）"),
+    ("song", "宋体", "宋体-简（书卷衬线，适合长时间读正文）"),
+    ("kai", "楷体", "楷体-简（手写楷体风格）"),
+    ("yuan", "圆体", "圆体-简（圆润柔和）"),
+    ("hei", "苹方", "苹方黑体（PingFang SC）"),
+];
+
+/// 正文容器使用的 CPUI 字体：默认走界面字体 FontKind::Ui，其余映射固定顺序的自定义字体栈 Custom(0..3)
+pub fn reading_font_kind(family_key: &str) -> cpui::FontKind {
+    match family_key {
+        "song" => cpui::FontKind::Custom(0),
+        "kai" => cpui::FontKind::Custom(1),
+        "yuan" => cpui::FontKind::Custom(2),
+        "hei" => cpui::FontKind::Custom(3),
+        _ => cpui::FontKind::Ui,
+    }
+}
+
+/// CoreText 分页宽度测量使用的 PostScript 字体名（与实际渲染字体族一致）
+pub fn reading_font_ct_name(family_key: &str) -> &'static str {
+    match family_key {
+        "song" => "SongtiSC-Regular",
+        "kai" => "KaitiSC-Regular",
+        "yuan" => "YuantiSC-Regular",
+        "hei" => "PingFangSC-Regular",
+        _ => "PingFangSC-Regular",
+    }
+}
+
 pub fn build_fontset() -> cpui::FontSet {
     let mut fonts = cpui::FontSet::default();
+    // 自定义阅读字体栈（索引 0..3 对应 Custom(0..3)：宋体、楷体、圆体、苹方；末尾附内嵌思源黑体兜底缺字）
+    fonts.stacks.clear();
+    let fallback = FontSpec::Bytes(include_bytes!("../assets/fonts/SourceHanSansSC-Regular.ttf"));
+    for family in ["Songti SC", "Kaiti SC", "Yuanti SC", "PingFang SC"] {
+        fonts.add(cpui::FontStack::proportional(vec![
+            FontSpec::Name(family.to_string()),
+            fallback.clone(),
+        ]));
+    }
     fonts.ui = vec![
         FontSpec::Bytes(include_bytes!("../assets/fonts/SourceHanSansSC-Regular.ttf")),
         FontSpec::Bytes(include_bytes!("../assets/fonts/SourceHanSansSC-Medium.ttf")),

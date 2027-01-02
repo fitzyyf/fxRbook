@@ -15,7 +15,7 @@ fn coretext_wrapped_lines_actually_fit_measured_width() {
     assert!(lines.len() >= 2, "该段落在 360pt 下应折成多行，实际 {} 行", lines.len());
     for (i, (s, e)) in lines.iter().enumerate() {
         let sub = &text[*s..*e];
-        let w = crate::text_metrics::measure_width(sub, 18.0);
+        let w = crate::text_metrics::measure_width_for(sub, 18.0, "");
         // 除末行外，每行宽度都应贴近且不超过 max_w + 一个标点余量（旧手估系数对英文常偏大/偏小 15% 以上）
         if i + 1 < lines.len() {
             assert!(w <= max_w + 22.0, "第 {} 行实测 CoreText 宽度 {} 超出预算 {}", i, w, max_w);

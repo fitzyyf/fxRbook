@@ -65,6 +65,8 @@ pub struct Settings {
     pub inline_bilingual: bool,
     #[serde(default = "default_ad_filter_on")]
     pub pdf_reflow: bool,
+    #[serde(default)]
+    pub font_family: String,
 }
 
 fn default_font_size() -> f32 {
@@ -114,6 +116,7 @@ impl Default for Settings {
             read_layout_mode: 0,
             inline_bilingual: false,
             pdf_reflow: true,
+            font_family: String::new(),
         }
     }
 }

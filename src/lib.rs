@@ -23,6 +23,7 @@ pub mod state_ext;
 pub mod ui_kit;
 pub mod views_left;
 pub mod views_center;
+pub mod views_bubbles;
 pub mod views_right;
 pub mod app;
 pub mod preview;
@@ -87,3 +88,6 @@ mod reading_experience_tests;
 
 #[cfg(test)]
 mod tech_borrow_tests;
+
+#[cfg(test)]
+mod pill_bar_tests;

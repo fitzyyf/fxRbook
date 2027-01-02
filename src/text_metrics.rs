@@ -134,13 +134,12 @@ mod imp {
     }
 
     /// 用 CoreText `CTLine` 实测字符串在指定字号下的排版宽度（pt）。线程安全，可在主线程或 worker 调用。
-    pub fn measure_width(text: &str, font_size: f32) -> f32 {
+    pub fn measure_width_for(text: &str, font_size: f32, family_key: &str) -> f32 {
         if text.is_empty() || font_size <= 0.0 {
             return 0.0;
         }
         autoreleasepool(|_| unsafe {
-            // 英文字体 Helvetica Neue + 中文系统回退（PingFang）由 CoreText 级联完成，接近默认无衬线排版
-            let font_name = make_cfstring("HelveticaNeue");
+            let font_name = make_cfstring(crate::theme::reading_font_ct_name(family_key));
             let font = CTFont::with_name(as_cfstring(&font_name), font_size as f64, std::ptr::null());
             let s = make_cfstring(text);
             let k = kCTFontAttributeName as *const CFString as *const c_void;
@@ -168,10 +167,15 @@ mod imp {
 }
 
 #[cfg(target_os = "macos")]
-pub use imp::measure_width;
+pub use imp::measure_width_for;
+
+#[allow(dead_code)]
+pub fn measure_width(text: &str, font_size: f32) -> f32 {
+    measure_width_for(text, font_size, "")
+}
 
 #[cfg(not(target_os = "macos"))]
-pub fn measure_width(text: &str, font_size: f32) -> f32 {
+pub fn measure_width_for(text: &str, font_size: f32, _family_key: &str) -> f32 {
     text.chars().map(|c| crate::paginate::char_width_pub(c, font_size)).sum()
 }
 

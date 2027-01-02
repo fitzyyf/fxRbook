@@ -57,8 +57,12 @@ fn block_style(kind: &BlockKind) -> LayoutStyle {
 /// 将一段文本拆成按宽度折好的行，每行是原串的字节范围 (start, end)（不丢字符，行间换行不算原文内容，
 /// 因此折行在词间空格处断开时把空格留在上一行末尾或下一行开头均可——这里保留在原字节内，渲染时用 clean 或直接显示）。
 pub fn wrap_line_ranges(text: &str, font_size: f32, max_width: f32) -> Vec<(usize, usize)> {
-    // 用真字体 CoreText 实测字宽二分断行（替代手估 char_width 累加），中英文混排页边界与实际绘制宽度一致
-    crate::text_metrics::wrap_ranges_with_measure(text, max_width, &|s| crate::text_metrics::measure_width(s, font_size))
+    wrap_line_ranges_for(text, font_size, max_width, "")
+}
+
+pub fn wrap_line_ranges_for(text: &str, font_size: f32, max_width: f32, family_key: &str) -> Vec<(usize, usize)> {
+    // 用真字体 CoreText 实测所选字体的字宽二分断行（字体切换后断行随之变化）
+    crate::text_metrics::wrap_ranges_with_measure(text, max_width, &|s| crate::text_metrics::measure_width_for(s, font_size, family_key))
 }
 
 pub fn paginate_chapters(
@@ -67,6 +71,17 @@ pub fn paginate_chapters(
     max_height_pt: f32,
     font_size: f32,
     line_height: f32,
+) -> Vec<EpubPage> {
+    paginate_chapters_for(chapters, max_width_pt, max_height_pt, font_size, line_height, "")
+}
+
+pub fn paginate_chapters_for(
+    chapters: &[Chapter],
+    max_width_pt: f32,
+    max_height_pt: f32,
+    font_size: f32,
+    line_height: f32,
+    family_key: &str,
 ) -> Vec<EpubPage> {
     let max_w = max_width_pt.max(font_size * 4.0);
     let max_h = max_height_pt.max(line_height * 3.0);
@@ -108,7 +123,7 @@ pub fn paginate_chapters(
             let st = block_style(&block.kind);
             let b_font = font_size * st.font_scale;
             let b_lh = line_height * st.line_factor;
-            let b_lines = wrap_line_ranges(&block.text, b_font, max_w);
+            let b_lines = wrap_line_ranges_for(&block.text, b_font, max_w, family_key);
             if b_lines.is_empty() {
                 continue;
             }

@@ -242,6 +242,11 @@ pub struct ReaderApp {
     pub pdf_pre_generation: u64,
     pub pdf_pre_requested: std::collections::HashSet<(usize, u32)>,
     pub last_pdf_pre_w_px: u32,
+    pub bubble_open_bits: u8,
+    pub bubble_kind: u8,
+    pub bubble_close_flag: bool,
+    pub bubble_btn_rects: [Option<cpui::Rect>; 3],
+    pub bubble_panel_rect: Option<cpui::Rect>,
     pub focus_trans_key: Option<TransKey>,
     pub page_compare: bool,
 
@@ -417,6 +422,11 @@ impl ReaderApp {
             pdf_pre_generation: 0,
             pdf_pre_requested: std::collections::HashSet::new(),
             last_pdf_pre_w_px: 0,
+            bubble_open_bits: 0,
+            bubble_kind: 0,
+            bubble_close_flag: false,
+            bubble_btn_rects: [None, None, None],
+            bubble_panel_rect: None,
             focus_trans_key: None,
             page_compare: false,
             search_query: String::new(),
@@ -765,7 +775,7 @@ impl ReaderApp {
         let old_anchor = self.book.as_ref().unwrap().anchor_for_page(self.page_index);
         let (cw, ch) = self.epub_page_metrics();
         if let Some(session) = &mut self.book {
-            if session.ensure_layout(self.settings.font_size, self.settings.line_height_ratio, cw, ch) {
+            if session.ensure_layout_for(self.settings.font_size, self.settings.line_height_ratio, cw, ch, &self.settings.font_family) {
                 self.page_index = session.page_for_anchor(old_anchor.0, old_anchor.1, old_anchor.2);
                 self.dirty_page = true;
                 self.persist_dirty = true;
@@ -857,8 +867,8 @@ impl ReaderApp {
         let max_cw = (self.settings.font_size * 42.0).clamp(680.0, 1000.0);
         let cw = (stage_w - 80.0).min(max_cw).max(260.0);
         let banner_res = if self.update_state.kind != crate::updater::UpdateUiKind::Hidden { 48.0 } else { 0.0 };
-        // 视口高 - 顶栏48 - 副栏36 - 底栏64 - 横幅(若有) - 上下外留白20 - 纸卡上下内边距48 - 一行防溢出余量28
-        let card_outer_h = (self.last_viewport.1 - 148.0 - banner_res - 20.0).max(260.0);
+        // 视口高 - 顶栏48 - 副栏36 - 进度线2 - 胶囊区76（共162）- 横幅(若有) - 上下外留白20 - 纸卡上下内边距48 - 一行防溢出余量28
+        let card_outer_h = (self.last_viewport.1 - 162.0 - banner_res - 20.0).max(260.0);
         let mut ch = (card_outer_h - 48.0 - 28.0).max(200.0);
         if self.settings.inline_bilingual && !self.page_compare {
             // 内联双语每段下多一段译文（约占原文高度的 1.6~2 倍），每页原文预算收紧到 ~48% 保证整页双语刚好一张纸内
@@ -1989,5 +1999,21 @@ impl ReaderApp {
                 self.pdf_pre_requested.insert((p, bucket_w));
             }
         }
+    }
+}
+
+
+impl ReaderApp {
+    pub fn set_reading_font(&mut self, family_key: &str) {
+        let known = crate::theme::READING_FONT_OPTIONS.iter().any(|(k, _, _)| *k == family_key);
+        let key = if known { family_key } else { "" };
+        if self.settings.font_family == key {
+            return;
+        }
+        self.settings.font_family = key.to_string();
+        self.save_settings_now();
+        self.dirty_page = true;
+        self.dirty_cast = true;
+        self.ensure_page_current();
     }
 }

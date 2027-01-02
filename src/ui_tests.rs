@@ -80,8 +80,14 @@ fn ui_companion_to_translate_click_flow_renders_result() {
     assert!(h.has_label("朗读本页"), "底部应有「朗读本页」按钮。现有文本：{:?}", &h.all_texts()[..h.all_texts().len().min(30)]);
     assert!(h.has_label("有声书多角色"), "右侧伴读面板应展示有声书开关");
 
-    // 切到翻译分段
-    assert!(h.click_label(&mut app, "翻译", true), "应能点击「翻译」分段");
+    // 切到右侧栏翻译 Tab（底部工具条另有「翻译」气泡按钮，按右侧面板 x 区域坐标精确点击右栏 Tab）
+    let tab_xy = h.ctx.accessibility().nodes.iter().find_map(|(_, n)| {
+        if n.label() == Some("翻译") {
+            n.bounds().and_then(|r| if r.x0 > 1440.0 - 345.0 { Some(((r.x0 + r.x1) / 2.0, (r.y0 + r.y1) / 2.0)) } else { None })
+        } else { None }
+    }).expect("找到右侧栏内的「翻译」Tab");
+    h.click_point(&mut app, tab_xy.0 as f32, tab_xy.1 as f32);
+    h.step(&mut app, 2, 16);
     assert_eq!(app.right_tab, RightTab::Translate, "点击「翻译」后 right_tab 应变");
 
     // 点击「译当前句」走后台 worker -> 结果回填 -> 渲染到控件树
@@ -100,8 +106,14 @@ fn ui_companion_to_translate_click_flow_renders_result() {
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
     assert!(rendered_ok, "译文应真实显示在界面控件树里。当前文本：{:?}", h.all_texts());
 
-    // 切回伴读分段
-    assert!(h.click_label(&mut app, "伴读", true));
+    // 切回右栏伴读 Tab（避开底部工具条同名的「伴读」气泡按钮，按右栏区域坐标精确点击）
+    let c_xy = h.ctx.accessibility().nodes.iter().find_map(|(_, n)| {
+        if n.label() == Some("伴读") {
+            n.bounds().and_then(|r| if r.x0 > 1440.0 - 345.0 { Some(((r.x0 + r.x1) / 2.0, (r.y0 + r.y1) / 2.0)) } else { None })
+        } else { None }
+    }).expect("找到右侧栏内的「伴读」Tab");
+    h.click_point(&mut app, c_xy.0 as f32, c_xy.1 as f32);
+    h.step(&mut app, 2, 16);
     assert_eq!(app.right_tab, RightTab::Companion);
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -303,7 +315,11 @@ fn ui_parallel_compare_left_source_right_translation_and_click_highlight() {
     assert_eq!(app.focus_trans_key.as_ref().map(|k| (k.start, k.end)), Some((key0.start, key0.end)), "右侧译文聚焦卡同步该段");
 
     // 5) 点退出对照恢复普通正文流
-    assert!(h.click_label(&mut app, "原文", true), "点击三态分段「原文」应退出左右对照");
+    app.show_right = false; // 关闭右侧伴读面板避免「翻译」重名，确保点击工具条「翻译」气泡按钮
+    h.step(&mut app, 2, 16);
+    assert!(h.click_label(&mut app, "翻译", true), "点击底部工具条「翻译」按钮弹出翻译气泡");
+    h.step(&mut app, 2, 16);
+    assert!(h.click_label(&mut app, "原文", true), "在翻译气泡里点「原文」应退出左右对照");
     assert!(!app.page_compare, "退出对照后 page_compare 应为 false");
 
     stop.store(true, std::sync::atomic::Ordering::Relaxed);

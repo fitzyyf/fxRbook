@@ -375,7 +375,6 @@ impl App for ReaderApp {
                         self.draw_right_panel(ui);
                     }
                 });
-                self.draw_bottom_bar(ui);
             });
         }
 

@@ -84,15 +84,23 @@ fn inline_bilingual_renders_inline_without_sidepanel_and_is_exclusive_with_compa
         }
     }
 
-    // 通过副栏三态分段「双语」切换 -> 强开后禁止自动预取消不掉（测试关掉预取计时干扰：直接读已就绪缓存）
-    assert!(h.click_label(&mut app, "双语", true), "点击副栏分段「双语」");
+    // 通过底部工具条「翻译」弹出气泡并点击「双语」（测试关掉预取计时干扰：直接读已就绪缓存）
+    app.show_right = false;
+    h.step(&mut app, 2, 16);
+    assert!(h.click_label(&mut app, "翻译", true), "点击底部工具条「翻译」弹出翻译气泡");
+    h.step(&mut app, 3, 16);
+    assert!(h.click_label(&mut app, "双语", true), "点击翻译气泡里的「双语」");
     assert_eq!(app.translation_view_idx(), 1);
     assert!(app.settings.inline_bilingual && !app.page_compare);
     assert!(!app.show_right, "内联双语不强开右侧面板");
     h.step(&mut app, 4, 16);
     assert!(h.has_label("INLINE_TRANSLATION_LINE_"), "译后应直接显示在正文段下方");
 
-    // 切「对照」自动关闭内联双语；切「原文」退出对照
+    // 切「对照」自动关闭内联双语（若气泡在点选后被原生机制收起，先点工具条「翻译」重新打开气泡）
+    if app.bubble_open_bits & 2 == 0 {
+        assert!(h.click_label(&mut app, "翻译", true), "重新打开翻译气泡");
+        h.step(&mut app, 3, 16);
+    }
     assert!(h.click_label(&mut app, "对照", true), "点击「对照」切换左右对照");
     assert!(app.page_compare && !app.settings.inline_bilingual, "左右对照与内联双语互斥");
     app.close_parallel_compare(); // 若测试后无网络，仍验证三态纯状态函数

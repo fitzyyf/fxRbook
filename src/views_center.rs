@@ -2,10 +2,9 @@
 
 use std::collections::BTreeSet;
 
-use cpui::{Color, IconName, Rect, Response, Ui};
+use cpui::{Color, Rect, Response, Ui};
 
 use crate::model::{BlockKind, BookFormat};
-use crate::persist::SPEED_OPTIONS;
 use crate::state::ReaderApp;
 
 #[derive(Clone)]
@@ -51,7 +50,7 @@ impl ReaderApp {
             ui.row().w_fill().px(16.0).pt(9.0).pb(7.0).items_center().justify_between().gap(12.0).children(|ui| {
                 let ad_n = if is_parallel { 0 } else { self.book.as_ref().map(|b| b.ad_filtered_count()).unwrap_or(0) };
                 let stage_w = self.last_viewport.0 - (if self.show_left { 236.0 } else { 0.0 }) - (if self.show_right { 348.0 } else { 0.0 });
-                let chap_w = (stage_w - 372.0 - if ad_n > 0 { 128.0 } else { 0.0 }).clamp(60.0, 600.0);
+                let chap_w = (stage_w - 210.0 - if ad_n > 0 { 128.0 } else { 0.0 }).clamp(60.0, 760.0);
                 let recent_qs: Vec<String> = self.settings.recent_searches.iter().take(3).cloned().collect();
                 let show_recent = self.search_box_focused && !recent_qs.is_empty();
                 let mut pick_recent: Option<String> = None;
@@ -84,20 +83,8 @@ impl ReaderApp {
                     self.search_query = q;
                     self.run_search();
                 }
-                ui.row().items_center().gap(10.0).children(|ui| {
+                ui.row().items_center().gap(8.0).children(|ui| {
                     ui.text(format!("第 {}/{} 页 · {}%", page + 1, pc.max(1), (progress * 100.0).round() as u32)).text_size(12).text_color(muted_fg).w(128.0).truncate();
-                    let mut tv_mode = self.translation_view_idx();
-                    let (_, seg_wrap_r) = ui.column().children_with_response(|ui| {
-                        ui.segmented(&mut tv_mode).small().children(|g| {
-                            g.item(0, "原文");
-                            g.item(1, "双语");
-                            g.item(2, "对照");
-                        });
-                    });
-                    ui.tooltip(&seg_wrap_r, "正文翻译显示方式：纯原文 / 段下内联双语 / 左右分栏对照");
-                    if tv_mode != self.translation_view_idx() {
-                        self.set_translation_view_mode(tv_mode);
-                    }
                 });
             });
 
@@ -146,6 +133,9 @@ impl ReaderApp {
                     self.draw_text_page(ui);
                 }
             });
+
+            // 底部居中悬浮胶囊工具组（只属中间阅读区，不贯通左右侧栏；所有阅读操作收在同一颗胶囊里）
+            self.draw_bottom_bar(ui);
         });
     }
 
@@ -155,7 +145,7 @@ impl ReaderApp {
         let right_w = if self.show_right { 348.0 } else { 0.0 };
         let center_w = self.last_viewport.0 - left_w - right_w;
         let max_w = (center_w - 40.0).max(260.0) * self.pdf_zoom;
-        let avail_h = ((self.last_viewport.1 - 184.0).max(320.0)) * self.pdf_zoom;
+        let avail_h = ((self.last_viewport.1 - 190.0).max(320.0)) * self.pdf_zoom;
         let paper = self.settings.paper_theme;
 
         let (pt_w, pt_h) = self.book.as_ref().map(|b| b.page_point_size(page)).unwrap_or((595.0, 842.0));
@@ -409,7 +399,7 @@ impl ReaderApp {
         let card_w = if is_two_col { cw * 2.0 + 28.0 + 48.0 } else { cw + 48.0 };
         // 纸卡绘制高度始终按舞台满高度铺满（与内联双语的翻译分页内容预算解耦，绝不把纸卡变矮）
         let banner_res_c = if self.update_state.kind != crate::updater::UpdateUiKind::Hidden { 48.0 } else { 0.0 };
-        let card_h = if is_two_col { ch + 48.0 } else { (self.last_viewport.1 - 148.0 - banner_res_c - 20.0).max(260.0) };
+        let card_h = if is_two_col { ch + 48.0 } else { (self.last_viewport.1 - 162.0 - banner_res_c - 20.0).max(260.0) };
 
         // 各栏段落原文集合（脚注匹配按该栏内文本找 [n] 注释条目，窄栏下也不会漏）
         let make_col_texts = |slot: usize| -> Vec<String> {
@@ -425,7 +415,8 @@ impl ReaderApp {
 
         // 外层统一留白行：单页模式下点击纸面最左/最右 8% 边沿空白直接翻页（未点中文字句子才生效）
         let (_, outer_resp) = ui.row().w_fill().justify_center().py(10.0).px(16.0).children_with_response(|ui| {
-            let render_card_body = |ui: &mut Ui<'_>| {
+            let body_font_kind = crate::theme::reading_font_kind(&self.settings.font_family);
+    let render_card_body = |ui: &mut Ui<'_>| {
                 if items.is_empty() {
                     ui.text("本页暂无可显示文字").text_size(fs).text_color(muted_fg);
                 }
@@ -446,11 +437,11 @@ impl ReaderApp {
 
             if is_cont {
                 // 连续滑动：纸卡自然高度，外层 ui.scroll() 顺势滚完整章（不固定高防裁切）
-                ui.column().w(card_w).bg(paper.paper_bg()).rounded(12.0).px(24.0).py(24.0).children(|ui| {
+                ui.column().w(card_w).font(body_font_kind).bg(paper.paper_bg()).rounded(12.0).px(24.0).py(24.0).children(|ui| {
                     render_card_body(ui);
                 });
             } else {
-                ui.column().w(card_w).h(card_h).bg(paper.paper_bg()).rounded(12.0).px(24.0).py(24.0).children(|ui| {
+                ui.column().w(card_w).h(card_h).font(body_font_kind).bg(paper.paper_bg()).rounded(12.0).px(24.0).py(24.0).children(|ui| {
                     render_card_body(ui);
                 });
             }
@@ -911,134 +902,4 @@ impl ReaderApp {
         }
     }
 
-    pub(crate) fn draw_bottom_bar(&mut self, ui: &mut Ui<'_>) {
-        let surf = ui.theme().surface;
-        let page = self.page_index;
-        let pc = self.page_count();
-        let tts_active = self.tts_snap.active;
-        let tts_paused = self.tts_snap.paused;
-        let playing_now = tts_active && !tts_paused;
-
-        let play_label = if playing_now {
-            "暂停"
-        } else if tts_paused {
-            "继续"
-        } else if !self.page_compare && self.settings.read_layout_mode == 2 {
-            "朗读本章"
-        } else {
-            "朗读本页"
-        };
-        let play_icon = if playing_now { IconName::Pause } else { IconName::Play };
-        let dot_col = if playing_now {
-            Color::hex(0x22C55E)
-        } else if tts_paused {
-            Color::hex(0xF59E0B)
-        } else {
-            ui.theme().muted_foreground
-        };
-        let preparing_sound = playing_now && (
-            self.edge.as_ref().map(|e| e.is_synthesizing_pending()).unwrap_or(false)
-            || (!self.active_tts_is_edge && self.tts_snap.active_seg.is_none() && self.tts_snap.started_count == 0)
-        );
-        let status_text = if let Some(pl) = &self.preview_label {
-            if tts_active { format!("{pl}…") } else { format!("{pl}完成") }
-        } else if preparing_sound {
-            "正在准备声音…".to_string()
-        } else if playing_now {
-            format!("正在朗读 · {}", self.companion_focus().0)
-        } else if tts_paused {
-            "已暂停".to_string()
-        } else if self.last_page_read_finished {
-            if page + 1 >= pc { "全书已读完".to_string() } else { "本页已读完".to_string() }
-        } else if self.pending_read_after_ocr_page.is_some() || (self.ocr_working && self.page_segments.is_empty()) {
-            "正在识别扫描文字…".to_string()
-        } else {
-            "空闲".to_string()
-        };
-
-        let total_trans_segs = self.trans_speak_map.len();
-        let seg_progress = if total_trans_segs > 0 && tts_active {
-            let cur_seg = self.tts_snap.seg_global_range.unwrap_or((0, 0));
-            let idx = self.trans_speak_map.iter().position(|m| {
-                m.global_range.0 < cur_seg.1 && cur_seg.0 < m.global_range.1
-            }).unwrap_or(0);
-            format!("第 {}/{} 段", (idx + 1).min(total_trans_segs), total_trans_segs)
-        } else {
-            let total_segs = self.page_segments.len();
-            if total_segs > 0 && playing_now && self.reading_page_index == page {
-                let cur = (self.tts_seg_offset + self.tts_snap.active_seg.unwrap_or(0) + 1).min(total_segs);
-                format!("第 {cur}/{total_segs} 段")
-            } else {
-                String::new()
-            }
-        };
-
-        let mut speed_idx = self.settings.speed_idx.min(SPEED_OPTIONS.len() - 1);
-        let speed_opts: Vec<(usize, &str)> = (0..SPEED_OPTIONS.len()).map(|i| (i, SPEED_OPTIONS[i].1)).collect();
-        let mut auto_next = self.settings.auto_next_page;
-
-        ui.row().w_fill().h(64.0).bg(surf).px(16.0).items_center().justify_between().gap(12.0).children(|ui| {
-            // 左：唯一翻页组 + 朗读主控（翻页不在副栏重复出现）
-            ui.row().items_center().gap(8.0).children(|ui| {
-                let (prev_lbl, next_lbl) = self.page_turn_labels();
-                let prev_dis = if prev_lbl == "上一章" { false } else { page == 0 };
-                let next_dis = if next_lbl == "下一章" { false } else { page + 1 >= pc };
-                let prev_r = ui.button(prev_lbl).outline().small().icon(IconName::ChevronLeft).disabled(prev_dis).response();
-                ui.tooltip(&prev_r, format!("{prev_lbl}（快捷键 ←；点纸面左右边沿也可翻页）"));
-                if prev_r.clicked() {
-                    self.go_step_prev();
-                }
-                let play_r = ui.button(play_label).primary().icon(play_icon).response();
-                ui.tooltip(&play_r, "朗读本页 / 暂停 / 继续（快捷键 空格）");
-                if play_r.clicked() {
-                    self.toggle_play_pause();
-                }
-                let next_r = ui.button(next_lbl).outline().small().icon_end(IconName::ChevronRight).disabled(next_dis).response();
-                ui.tooltip(&next_r, format!("{next_lbl}（快捷键 →；阅读方式按 V 切换 分页/双栏/滑动）"));
-                if next_r.clicked() {
-                    self.go_step_next();
-                }
-                if tts_active || self.reading_session {
-                    let stop_r = ui.button("停止").outline().small().response();
-                    ui.tooltip(&stop_r, "停止本次朗读");
-                    if stop_r.clicked() {
-                        self.stop_reading();
-                    }
-                }
-            });
-
-            // 中：状态灯 + 实时状态文字 + 段进度（处理中明确转圈与文案）
-            ui.row().w_fill().items_center().gap(6.0).px(4.0).children(|ui| {
-                if preparing_sound {
-                    ui.spinner();
-                } else {
-                    crate::ui_kit::dot(ui, dot_col);
-                }
-                ui.text(status_text).text_size(12).font_medium().muted().truncate();
-                if !seg_progress.is_empty() {
-                    ui.text(seg_progress).text_size(12).muted();
-                }
-            });
-
-            // 右：语速与连读（拨了立即生效；选中句朗读入口统一在正文选中工具条）
-            ui.row().items_center().gap(10.0).children(|ui| {
-                let sr = ui.select(&mut speed_idx, &speed_opts).small().w(80.0).response();
-                ui.tooltip(&sr, "朗读倍速（切换后从当前句接着读）");
-                if sr.changed() {
-                    self.settings.speed_idx = speed_idx;
-                    self.save_settings_now();
-                    if self.reading_session && tts_active {
-                        let off = self.tts_snap.seg_global_range.map(|(s, _)| s);
-                        self.start_reading_from(off);
-                    }
-                }
-                let sw = ui.switch(&mut auto_next, "连读").response();
-                ui.tooltip(&sw, "开启后读完本页自动接着读下一页");
-                if sw.changed() {
-                    self.settings.auto_next_page = auto_next;
-                    self.save_settings_now();
-                }
-            });
-        });
-    }
 }

@@ -38,7 +38,8 @@ struct EpubInner {
     book: crate::epub::EpubBook,
     raw_chapters: Vec<crate::model::Chapter>,
     pages: Vec<EpubPage>,
-    layout_key: (i32, i32, i32, i32),
+    layout_key: (i32, i32, i32, i32, u64),
+    font_family: String,
     last_box: (f32, f32, f32, f32), // (font_size, line_ratio, content_w, content_h)
     ad_enabled: bool,
     ad_custom_words: Vec<String>,
@@ -75,6 +76,9 @@ pub struct BookSession {
 }
 
 impl BookSession {
+    pub fn current_font_family_key(&self) -> String {
+        match &self.inner { Inner::Epub(e) => e.font_family.clone(), _ => String::new() }
+    }
     pub fn open(path: &Path, font_size: f32, line_ratio: f32) -> Result<Self, String> {
         let fmt = BookFormat::from_path(path).ok_or_else(|| "只支持 PDF 或 EPUB 文件".to_string())?;
         match fmt {
@@ -85,9 +89,9 @@ impl BookSession {
                 let (cleaned_ch, ad_items) = crate::ad_clean::clean_epub_chapters(&raw_chapters, true, &[]);
                 book.chapters = cleaned_ch;
                 let cover = decode_cover(book.cover_bytes.as_deref());
-                let layout_key = layout_key(font_size, line_ratio, 640.0, 780.0);
+                let layout_key = layout_key(font_size, line_ratio, 640.0, 780.0, "");
                 let (fs, lh) = epub_font_and_line(font_size, line_ratio);
-                let pages = paginate::paginate_chapters(&book.chapters, 640.0, 780.0, fs, lh);
+                let pages = paginate::paginate_chapters_for(&book.chapters, 640.0, 780.0, fs, lh, "");
                 let toc = build_epub_toc(&book, &pages);
                 Ok(Self {
                     path: path.to_path_buf(),
@@ -97,7 +101,7 @@ impl BookSession {
                     language_hint: book.language.clone(),
                     toc,
                     cover,
-                    inner: Inner::Epub(EpubInner { book, raw_chapters, pages: if pages.is_empty() { vec![EpubPage { chapter_index: 0, text: String::new(), spans: Vec::new() }] } else { pages }, layout_key, last_box: (font_size, line_ratio, 640.0, 780.0), ad_enabled: true, ad_custom_words: Vec::new(), ad_filtered_items: ad_items }),
+                    inner: Inner::Epub(EpubInner { book, raw_chapters, pages: if pages.is_empty() { vec![EpubPage { chapter_index: 0, text: String::new(), spans: Vec::new() }] } else { pages }, layout_key, font_family: String::new(), last_box: (font_size, line_ratio, 640.0, 780.0), ad_enabled: true, ad_custom_words: Vec::new(), ad_filtered_items: ad_items }),
                 })
             }
             BookFormat::Pdf => {
@@ -134,12 +138,22 @@ impl BookSession {
 
     /// 若 EPUB 版式参数变化则重排，返回 true。
     pub fn ensure_layout(&mut self, font_size: f32, line_ratio: f32, content_w: f32, content_h: f32) -> bool {
+        let cur_fam = self.current_epub_font_family();
+        self.ensure_layout_for(font_size, line_ratio, content_w, content_h, &cur_fam)
+    }
+
+    fn current_epub_font_family(&self) -> String {
+        match &self.inner { Inner::Epub(e) => e.font_family.clone(), _ => String::new() }
+    }
+
+    pub fn ensure_layout_for(&mut self, font_size: f32, line_ratio: f32, content_w: f32, content_h: f32, family_key: &str) -> bool {
         if let Inner::Epub(e) = &mut self.inner {
+            e.font_family = family_key.to_string();
             e.last_box = (font_size, line_ratio, content_w, content_h);
-            let key = layout_key(font_size, line_ratio, content_w, content_h);
+            let key = layout_key(font_size, line_ratio, content_w, content_h, family_key);
             if e.layout_key != key {
                 let (fs, lh) = epub_font_and_line(font_size, line_ratio);
-                let new_pages = paginate::paginate_chapters(&e.book.chapters, content_w, content_h, fs, lh);
+                let new_pages = paginate::paginate_chapters_for(&e.book.chapters, content_w, content_h, fs, lh, family_key);
                 e.pages = if new_pages.is_empty() {
                     vec![EpubPage { chapter_index: 0, text: String::new(), spans: Vec::new() }]
                 } else {
@@ -165,13 +179,13 @@ impl BookSession {
                 let (fw, fh, cw, ch) = (font_size, line_ratio, e.last_box.2, e.last_box.3);
                 e.last_box = (fw, fh, cw, ch);
                 let (fs, lh) = epub_font_and_line(fw, fh);
-                let new_pages = paginate::paginate_chapters(&e.book.chapters, cw, ch, fs, lh);
+                let new_pages = paginate::paginate_chapters_for(&e.book.chapters, cw, ch, fs, lh, &e.font_family);
                 e.pages = if new_pages.is_empty() {
                     vec![EpubPage { chapter_index: 0, text: String::new(), spans: Vec::new() }]
                 } else {
                     new_pages
                 };
-                e.layout_key = layout_key(fw, fh, cw, ch);
+                e.layout_key = layout_key(fw, fh, cw, ch, &e.font_family);
                 self.toc = build_epub_toc(&e.book, &e.pages);
             }
             Inner::Pdf(p) => {
@@ -530,9 +544,10 @@ fn epub_font_and_line(font_size: f32, line_ratio: f32) -> (f32, f32) {
     (font_size, font_size * line_ratio)
 }
 
-fn layout_key(font_size: f32, line_ratio: f32, w: f32, h: f32) -> (i32, i32, i32, i32) {
+fn layout_key(font_size: f32, line_ratio: f32, w: f32, h: f32, family_key: &str) -> (i32, i32, i32, i32, u64) {
     let (fs, lh) = epub_font_and_line(font_size, line_ratio);
-    ((fs * 10.0) as i32, (lh * 10.0) as i32, (w * 2.0) as i32, (h * 2.0) as i32)
+    let fhash = family_key.as_bytes().iter().fold(14695981039346656037u64, |h, b| (h ^ (*b as u64)).wrapping_mul(1099511628211));
+    ((fs * 10.0) as i32, (lh * 10.0) as i32, (w * 2.0) as i32, (h * 2.0) as i32, fhash)
 }
 
 fn decode_cover(bytes: Option<&[u8]>) -> Option<Bitmap> {

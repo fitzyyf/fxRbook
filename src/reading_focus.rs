@@ -438,3 +438,17 @@ pub fn effective_read_layout_mode(setting_mode: u8, viewport_w: f32, show_left: 
     // 每栏不足 300pt（约 16 个 18pt 汉字）时双栏太挤，自动退回单栏
     if col_cw < 300.0 { 0 } else { 1 }
 }
+
+
+/// 底部居中胶囊工具组的紧凑档位（0 标准带图标、1 紧凑纯文字带语速、2 极窄精简；保证胶囊总宽不超出舞台宽度）
+pub fn bottom_pill_compact_level(stage_w: f32, has_stop: bool) -> u8 {
+    let extra = if has_stop { 58.0 } else { 0.0 };
+    // 0 档估算总宽约 668pt（含图标、select 68、三态 3 按钮与 1px 外框留白），舞台需留 ≥36pt 两侧空隙
+    if stage_w - 36.0 >= 668.0 + extra {
+        0
+    } else if stage_w - 36.0 >= 514.0 + extra {
+        1
+    } else {
+        2
+    }
+}

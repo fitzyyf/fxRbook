@@ -342,6 +342,9 @@ impl EdgeWorker {
             match read_res {
                 Ok(Message::Text(txt)) => {
                     let (head, body) = txt.split_once("\r\n\r\n").unwrap_or(("", txt.as_str()));
+                    if !header_req_matches(head, &req_id) {
+                        continue;
+                    }
                     if head.contains("Path:audio.metadata") {
                         if let Ok(val) = serde_json::from_str::<serde_json::Value>(body.trim()) {
                             if let Some(arr) = val.get("Metadata").and_then(|m| m.as_array()) {
@@ -369,6 +372,9 @@ impl EdgeWorker {
                         let hlen = u16::from_be_bytes([bin[0], bin[1]]) as usize;
                         if bin.len() >= 2 + hlen {
                             let headers = String::from_utf8_lossy(&bin[2..2 + hlen]);
+                            if !header_req_matches(&headers, &req_id) {
+                                continue;
+                            }
                             if headers.contains("Path:audio") {
                                 mp3.extend_from_slice(&bin[2 + hlen..]);
                             }
@@ -416,12 +422,30 @@ impl EdgeWorker {
     }
 }
 
+/// 校验服务端帧头里的 X-RequestId 是否属于当前请求（缺失时兼容放行，不匹配则拦截防串包）
+fn header_req_matches(headers: &str, req_id: &str) -> bool {
+    let lower = headers.to_ascii_lowercase();
+    let want = req_id.to_ascii_lowercase();
+    for line in lower.lines() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("x-requestid:") {
+            return rest.trim() == want;
+        }
+    }
+    true
+}
+
 fn run_worker(cmd_rx: Receiver<EdgeCmd>, ev_tx: Sender<EdgeEvent>, shared_gen: Arc<AtomicU64>) {
     let mut worker = EdgeWorker::new();
     while let Ok(cmd) = cmd_rx.recv() {
         match cmd {
-            EdgeCmd::Cancel => {}
+            EdgeCmd::Cancel => {
+                // 打断时直接丢弃当前 WebSocket：TCP 关闭即可确保残留的旧音频帧和 turn.end 不流入下一轮
+                worker.ws = None;
+            }
             EdgeCmd::Speak { batch_id, items, cache_dir } => {
+                // 开启全新朗读批次前重建干净连接，防止上一批取消后残留在 socket 缓冲里的帧串包
+                worker.ws = None;
                 for (idx, seg) in items.iter().enumerate() {
                     if shared_gen.load(Ordering::Relaxed) != batch_id {
                         break;
@@ -477,6 +501,33 @@ fn map_words_to_bytes(seg_text: &str, raw_words: &[RawWord]) -> Vec<LocalWord> {
                 while b1 < seg_text.len() && !seg_text.is_char_boundary(b1) { b1 += 1; }
                 cursor = b1;
                 out.push(LocalWord { start_sec, end_sec: start_sec + dur_sec.max(0.02), b0, b1 });
+            }
+        }
+    }
+    // 兜底：服务端把数字/缩写归一化（如 1 -> One）导致字面匹配失败时，按真实词时间戳映射到段落字符边界，保证跟读高亮不丢失
+    if out.is_empty() && !raw_words.is_empty() && !seg_text.trim().is_empty() {
+        let char_starts: Vec<usize> = seg_text.char_indices().map(|(i, _)| i).chain(std::iter::once(seg_text.len())).collect();
+        let n_chars = char_starts.len() - 1;
+        let total_ticks: u64 = raw_words.iter().map(|w| (w.duration_ticks as u64).max(1)).sum::<u64>().max(1);
+        let mut cum_ticks: u64 = 0;
+        let mut valid_words: Vec<&RawWord> = raw_words.iter().collect();
+        valid_words.sort_by_key(|w| w.offset_ticks);
+        for w in valid_words {
+            let start_sec = w.offset_ticks as f64 / 10_000_000.0;
+            let dur_sec = w.duration_ticks as f64 / 10_000_000.0;
+            cum_ticks += (w.duration_ticks as u64).max(1);
+            let frac = (cum_ticks as f64 / total_ticks as f64).clamp(0.0, 1.0);
+            let end_idx = ((frac * n_chars as f64).round() as usize).min(n_chars);
+            let b1 = char_starts[end_idx];
+            if cursor < b1 {
+                out.push(LocalWord { start_sec, end_sec: start_sec + dur_sec.max(0.02), b0: cursor, b1 });
+                cursor = b1;
+            }
+        }
+        if out.is_empty() {
+            let b1 = char_starts[n_chars];
+            if b1 > 0 {
+                out.push(LocalWord { start_sec: 0.0, end_sec: 1.0, b0: 0, b1 });
             }
         }
     }
@@ -828,6 +879,26 @@ mod tests {
         assert_eq!(&text[mapped[1].b0..mapped[1].b1], "笑着");
         assert_eq!(&text[mapped[2].b0..mapped[2].b1], "Clara");
         assert_eq!(&text[mapped[3].b0..mapped[3].b1], "left");
+    }
+
+    #[test]
+    fn request_id_filter_and_normalized_word_fallback() {
+        assert!(header_req_matches("X-RequestId:ABCD\r\nPath:audio.metadata", "abcd"));
+        assert!(!header_req_matches("x-requestid:1111\r\nPath:turn.end", "2222"));
+        assert!(header_req_matches("Path:turn.end", "abcd"), "缺少 X-RequestId 的帧兼容放行");
+
+        // 原文 "1 2"，服务端词边界归一化成 "One Two" 字面找不到 -> 兜底仍产生非空字符边界安全区间
+        let raw = vec![
+            RawWord { offset_ticks: 0, duration_ticks: 5_000_000, text: "One".into() },
+            RawWord { offset_ticks: 5_000_000, duration_ticks: 5_000_000, text: "Two".into() },
+        ];
+        let mapped = map_words_to_bytes("1 2", &raw);
+        assert!(!mapped.is_empty(), "归一化文本兜底后不能丢逐词区间");
+        for w in &mapped {
+            assert!(w.b0 < w.b1);
+        }
+        let last_b1 = mapped.last().unwrap().b1;
+        assert!(last_b1 <= 3);
     }
 
     #[test]

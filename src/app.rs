@@ -44,7 +44,7 @@ impl ReaderApp {
         let (ww, _) = ui.window_size();
         let win_w = if ww > 400.0 { ww } else { self.last_viewport.0.max(960.0) };
         let inner_w = (win_w - left_pad - right_pad).max(560.0);
-        let mid_w = if is_pdf { 322.0 } else { 210.0 };
+        let mid_w = if is_pdf { 322.0 } else { 260.0 };
         let search_extra = if has_search_meta { 92.0 } else { 0.0 };
         let right_w = 296.0 + search_extra;
         let left_w = (inner_w - 20.0 - mid_w - right_w).max(220.0);
@@ -86,7 +86,7 @@ impl ReaderApp {
 
                 if ui.button("A-").outline().small().clicked() {
                     if is_pdf && !self.settings.pdf_text_mode {
-                        self.pdf_zoom = (self.pdf_zoom - 0.1).clamp(0.6, 2.2);
+                        self.adjust_pdf_zoom(-0.1);
                     } else {
                         self.settings.font_size = (self.settings.font_size - 1.0).max(13.0);
                         self.save_settings_now();
@@ -96,7 +96,7 @@ impl ReaderApp {
                     .text_size(12).muted();
                 if ui.button("A+").outline().small().clicked() {
                     if is_pdf && !self.settings.pdf_text_mode {
-                        self.pdf_zoom = (self.pdf_zoom + 0.1).clamp(0.6, 2.2);
+                        self.adjust_pdf_zoom(0.1);
                     } else {
                         self.settings.font_size = (self.settings.font_size + 1.0).min(32.0);
                         self.save_settings_now();
@@ -106,6 +106,18 @@ impl ReaderApp {
                 if ui.select(&mut paper_sel, &paper_opts).small().w(80.0).response().changed() {
                     self.settings.paper_theme = paper_sel;
                     self.save_settings_now();
+                }
+                if !is_pdf || self.settings.pdf_text_mode {
+                    let fm = self.settings.focus_mode;
+                    let (flbl, ftip) = match fm {
+                        1 => ("淡化", "专注：周边淡化（快捷键 F 切换）"),
+                        2 => ("高亮", "专注：背景高亮（快捷键 F 切换）"),
+                        _ => ("专注", "开启专注模式（快捷键 F）"),
+                    };
+                    let fb = if fm > 0 { ui.button(flbl).primary().small().tooltip(ftip) } else { ui.button(flbl).outline().small().tooltip(ftip) };
+                    if fb.clicked() {
+                        self.cycle_focus_mode();
+                    }
                 }
             });
 
@@ -211,6 +223,18 @@ impl ReaderApp {
     }
 
     fn handle_shortcuts(&mut self, ui: &mut Ui<'_>) {
+        let pdf_orig = self.book.as_ref().map(|b| b.format == BookFormat::Pdf).unwrap_or(false) && !self.settings.pdf_text_mode;
+        if !self.text_input_focused && pdf_orig {
+            if ui.shortcut_pressed(Shortcut::command('=')) || ui.shortcut_pressed(Shortcut::command('+')) {
+                self.adjust_pdf_zoom(0.25);
+            }
+            if ui.shortcut_pressed(Shortcut::command('-')) {
+                self.adjust_pdf_zoom(-0.25);
+            }
+            if ui.shortcut_pressed(Shortcut::command('0')) {
+                self.reset_pdf_zoom();
+            }
+        }
         if ui.shortcut_pressed(Shortcut::command('o')) {
             trigger_open_dialog(ui);
         }
@@ -229,6 +253,20 @@ impl ReaderApp {
             }
             if ui.take_key(Key::Space) {
                 self.toggle_play_pause();
+            }
+            if ui.shortcut_pressed(Shortcut::new('3')) {
+                self.toggle_sentence_split_focus();
+            }
+            if ui.shortcut_pressed(Shortcut::new('f')) {
+                self.cycle_focus_mode();
+            }
+            if self.settings.focus_mode > 0 {
+                if ui.take_key(Key::Up) {
+                    self.move_focus_para(-1);
+                }
+                if ui.take_key(Key::Down) {
+                    self.move_focus_para(1);
+                }
             }
         }
     }
@@ -291,7 +329,9 @@ impl App for ReaderApp {
         }
 
         if self.book.is_none() {
-            if self.zlib_page_open {
+            if self.settings_page_open {
+                self.draw_settings_page(ui);
+            } else if self.zlib_page_open {
                 self.draw_zlib_page(ui);
             } else if self.sync_page_open {
                 self.draw_sync_page(ui);

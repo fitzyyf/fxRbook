@@ -1,6 +1,6 @@
 [package]
 name = "fxrbook"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2024"
 rust-version = "1.89"
 description = "阅伴 FxRbook — PDF / EPUB 阅读、按页伴读朗读与翻译（Rust + CPUI）"

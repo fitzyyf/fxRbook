@@ -165,10 +165,10 @@ fn ui_sync_page_merged_progress_filter_and_open_in_reader() {
 
     let mut h = HeadlessUi::new(1320.0, 860.0, 1.0);
     h.step(&mut app, 5, 20);
-    assert!(h.click_label(&mut app, "笔记与云同步", true), "书架上应能点击「笔记与云同步」进入");
+    assert!(h.click_label(&mut app, "笔记同步", true), "书架上应能点击「笔记与云同步」进入");
     h.step(&mut app, 5, 20);
     assert!(app.sync_page_open, "应切换到同步页");
-    assert!(h.has_label("苹果图书（系统）") && h.has_label("导出汇总 MD"));
+    assert!(h.has_label("苹果图书（系统）") && h.has_label("导出笔记"));
     assert!(h.has_label("40%") && h.has_label("65%"), "同名书合并组应同时显示苹果 40% 与微信 65% 进度");
     assert!(h.has_label("苹果图书的划线原文测试句子。") && h.has_label("微信里的批注想法。"), "右侧默认合并显示两平台笔记");
     // 像素级断言：不能只靠 accesskit 有节点（可能被 0 高滚动区裁掉），必须真的在屏幕像素里画出了文字！

@@ -77,6 +77,32 @@ fn host_of(url: &str) -> String {
     after_scheme.split('/').next().unwrap_or("").split(':').next().unwrap_or("").to_lowercase()
 }
 
+/// 语言标签统一规范化显示（避免 english 小写/English 大写混杂，中文界面统一友好名称）
+pub fn friendly_lang_label(raw: &str) -> String {
+    let t = raw.trim();
+    if t.is_empty() { return "未知语言".into(); }
+    let low = t.to_ascii_lowercase();
+    match low.as_str() {
+        "chinese" | "zh" | "zh-cn" | "中文" => "中文".into(),
+        "english" | "en" | "en-us" | "英文" | "英语" => "English".into(),
+        "japanese" | "ja" | "日文" | "日语" => "日文".into(),
+        "korean" | "ko" | "韩文" | "韩语" => "韩文".into(),
+        "french" | "fr" | "法文" | "法语" => "法文".into(),
+        "german" | "de" | "德文" | "德语" => "德文".into(),
+        "spanish" | "es" | "西班牙文" | "西班牙语" => "西班牙文".into(),
+        "russian" | "ru" | "俄文" | "俄语" => "俄文".into(),
+        "italian" | "it" | "意大利文" | "意大利语" => "意大利文".into(),
+        "portuguese" | "pt" | "葡萄牙文" | "葡萄牙语" => "葡萄牙文".into(),
+        _ => {
+            let mut chars = t.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().collect::<String>() + &chars.as_str().to_lowercase(),
+                None => "未知语言".into(),
+            }
+        }
+    }
+}
+
 pub fn urlencode(s: &str) -> String {
     let mut out = String::new();
     for b in s.as_bytes() {
@@ -510,8 +536,20 @@ impl ZlibClient {
             Ok((200, _, body)) if is_real_zlib_page(&body) => {
                 SiteProbe { site: normalize_site(site), ok: true, latency_ms: t0.elapsed().as_millis() as u64, note: "可用".into() }
             }
-            Ok((code, _, _)) => SiteProbe { site: normalize_site(site), ok: false, latency_ms: t0.elapsed().as_millis() as u64, note: format!("HTTP {code} 或反爬拦截") },
-            Err(e) => SiteProbe { site: normalize_site(site), ok: false, latency_ms: t0.elapsed().as_millis() as u64, note: format!("连接失败：{e}") },
+            Ok((code, _, _)) => {
+                let note = match code {
+                    403 | 513 | 517 => "站点防护拦截".to_string(),
+                    502 | 503 | 504 => "源站暂不可用".to_string(),
+                    404 => "地址不存在".to_string(),
+                    _ => "暂不可用".to_string(),
+                };
+                SiteProbe { site: normalize_site(site), ok: false, latency_ms: t0.elapsed().as_millis() as u64, note }
+            }
+            Err(e) => {
+                let el = e.to_string();
+                let note = if el.contains("timed out") || el.contains("timeout") { "连接超时".to_string() } else { "连不上".to_string() };
+                SiteProbe { site: normalize_site(site), ok: false, latency_ms: t0.elapsed().as_millis() as u64, note }
+            },
         }
     }
 
@@ -833,5 +871,10 @@ mod tests {
         assert_eq!(v[0].title, "深入理解 & 实践");
         assert_eq!(v[0].extension, "epub");
         assert_eq!(v[1].download_path, "/dl/d2");
+        assert_eq!(friendly_lang_label("english"), "English");
+        assert_eq!(friendly_lang_label("Chinese"), "中文");
+        assert_eq!(friendly_lang_label("japanese"), "日文");
+        assert_eq!(friendly_lang_label("dutch"), "Dutch");
+        assert_eq!(friendly_lang_label(""), "未知语言");
     }
 }

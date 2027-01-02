@@ -260,10 +260,14 @@ fn ui_update_banner_hidden_by_default_and_only_appears_below_topbar_on_new_versi
 
     let mut h = HeadlessUi::new(1280.0, 820.0, 1.0);
     h.step(&mut app, 5, 20);
-    assert!(h.has_label("检查更新"), "书架默认只显示普通「检查更新」按钮");
+    assert!(h.has_label("设置"), "书架默认有「设置」入口");
     assert!(!h.has_label("立即升级"), "平时不出现立即升级提示胶囊");
+    assert!(h.click_label(&mut app, "设置", true), "点击书架「设置」进入设置页");
+    h.step(&mut app, 5, 20);
+    assert!(app.settings_page_open);
+    assert!(h.has_label("检查更新"), "设置页提供「检查更新」按钮");
 
-    // 注入发现新版本 -> 顶部提示出现 + 书架按钮变成「升级 v0.2.0」
+    // 注入发现新版本 -> 顶部提示出现 + 设置页按钮变成「升级 v0.2.0」
     app.apply_update_event(UpdateEvent::Available {
         version: "0.2.0".into(),
         summary: "增量包 120 KB".into(),
@@ -272,9 +276,9 @@ fn ui_update_banner_hidden_by_default_and_only_appears_below_topbar_on_new_versi
     });
     h.step(&mut app, 4, 20);
     assert!(h.has_label("立即升级"), "有新版本时应出现「立即升级」按钮");
-    assert!(h.has_label("升级 v0.2.0"), "书架按钮同步变为升级入口");
+    assert!(h.has_label("升级 v0.2.0"), "设置页升级按钮同步变为升级入口");
 
-    // 点「稍后」收起提示，书架仍保留「升级 v0.2.0」按钮可手动升级
+    // 点「稍后」收起提示，设置页仍保留「升级 v0.2.0」按钮可手动升级
     assert!(h.click_label(&mut app, "稍后", true));
     h.step(&mut app, 4, 20);
     assert_eq!(app.update_state.kind, UpdateUiKind::Hidden);

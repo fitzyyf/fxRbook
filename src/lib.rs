@@ -5,6 +5,9 @@ pub mod paginate;
 pub mod translate;
 pub mod samples;
 pub mod persist;
+pub mod credentials;
+pub mod reading_focus;
+pub mod tombstones;
 pub mod theme;
 
 #[cfg(target_os = "macos")]
@@ -41,6 +44,7 @@ pub mod icloud_store;
 pub(crate) mod icloud_ui;
 pub(crate) mod views_sync;
 pub(crate) mod views_zlib;
+mod views_settings;
 pub mod weread_api;
 pub mod sync_ui;
 
@@ -58,3 +62,12 @@ mod zlib_ui_tests;
 
 #[cfg(test)]
 mod update_stable_tests;
+
+#[cfg(test)]
+mod trans_highlight_tests;
+
+#[cfg(test)]
+mod ui_style_tests;
+
+#[cfg(test)]
+mod borrowed_design_tests;

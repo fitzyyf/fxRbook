@@ -202,6 +202,7 @@ impl ReaderApp {
         self.book = None;
         self.sync_page_open = false;
         self.zlib_page_open = true;
+        self.settings_page_open = false;
         self.zlib_site = ZlibClient::load_session(&self.data_dir).site;
         self.ensure_zlib_worker();
         if !self.zlib_probed_once {

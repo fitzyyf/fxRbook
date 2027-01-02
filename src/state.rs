@@ -42,6 +42,13 @@ pub struct TransKey {
     pub end: usize,
 }
 
+#[derive(Clone, Debug)]
+pub struct TransSpeakMap {
+    pub global_range: (usize, usize),
+    pub text: String,
+    pub key: TransKey,
+}
+
 #[derive(Debug, Clone)]
 pub struct TransPair {
     pub source: String,
@@ -109,6 +116,11 @@ pub struct ReaderApp {
     pub book: Option<BookSession>,
     pub page_index: usize,
     pub selected_range: Option<(usize, usize)>,
+    pub show_trans_lang_picker: bool,
+    pub trans_speak_map: Vec<TransSpeakMap>,
+    pub trans_tts_session: bool,
+    pub trans_session_page: usize,
+    pub inline_page_highlight: bool,
     pub current_snap: Option<PageSnapshot>,
     pub page_segments: Vec<CastSegment>,
     pub(crate) dirty_page: bool,
@@ -133,6 +145,7 @@ pub struct ReaderApp {
     pub(crate) icloud_watch_sigs: std::collections::HashMap<String, (i64, u64)>,
     pub(crate) icloud_last_poll: std::time::Instant,
     pub zlib_page_open: bool,
+    pub settings_page_open: bool,
     pub zlib_query: String,
     pub zlib_ext_filter: String,
     pub zlib_lang_filter: String,
@@ -201,6 +214,14 @@ pub struct ReaderApp {
     pub tr_pending: HashMap<u64, TransKey>,
     pub(crate) tr_cancels: HashMap<u64, Arc<AtomicBool>>,
     pub tr_results: HashMap<TransKey, TransPair>,
+    pub(crate) tr_staged: HashMap<TransKey, TransPair>,
+    pub(crate) tr_req_fp: HashMap<u64, u64>,
+    pub(crate) tr_auto_prefetch: HashMap<u64, usize>,
+    pub(crate) tr_prefetch_deadline: Option<Instant>,
+    pub(crate) tr_prefetch_target_page: usize,
+    pub(crate) selection_changed_at: Option<Instant>,
+    pub sentence_split_paras: std::collections::HashSet<usize>,
+    pub focus_para_anchor: Option<usize>,
     pub focus_trans_key: Option<TransKey>,
     pub page_compare: bool,
 
@@ -225,6 +246,7 @@ pub struct ReaderApp {
     pub last_follow_range: Option<(usize, usize)>,
     pub bookmarks_open: bool,
     pub pdf_zoom: f32,
+    pub pdf_zoom_changed_at: Option<std::time::Instant>,
     pub search_resp_cache: Option<cpui::Response>,
 
     // 在线自然声与后台 OCR
@@ -260,6 +282,11 @@ impl ReaderApp {
             book: None,
             page_index: 0,
             selected_range: None,
+            show_trans_lang_picker: false,
+            trans_speak_map: Vec::new(),
+            trans_tts_session: false,
+            trans_session_page: 0,
+            inline_page_highlight: false,
             current_snap: None,
             page_segments: Vec::new(),
             dirty_page: true,
@@ -284,6 +311,7 @@ impl ReaderApp {
             icloud_watch_sigs: std::collections::HashMap::new(),
             icloud_last_poll: std::time::Instant::now(),
             zlib_page_open: false,
+            settings_page_open: false,
             zlib_query: String::new(),
             zlib_ext_filter: "all".into(),
             zlib_lang_filter: "all".into(),
@@ -348,6 +376,14 @@ impl ReaderApp {
             tr_pending: HashMap::new(),
             tr_cancels: HashMap::new(),
             tr_results: HashMap::new(),
+            tr_staged: HashMap::new(),
+            tr_req_fp: HashMap::new(),
+            tr_auto_prefetch: HashMap::new(),
+            tr_prefetch_deadline: None,
+            tr_prefetch_target_page: 0,
+            selection_changed_at: None,
+            sentence_split_paras: std::collections::HashSet::new(),
+            focus_para_anchor: None,
             focus_trans_key: None,
             page_compare: false,
             search_query: String::new(),
@@ -368,6 +404,7 @@ impl ReaderApp {
             last_follow_range: None,
             bookmarks_open: true,
             pdf_zoom: 1.0,
+            pdf_zoom_changed_at: None,
             search_resp_cache: None,
             edge: None,
             active_tts_is_edge: false,
@@ -460,10 +497,13 @@ impl ReaderApp {
     }
 
     pub fn open_book(&mut self, path: &Path) -> Result<(), String> {
+        self.sentence_split_paras.clear();
+        self.focus_para_anchor = None;
         let resolved = crate::icloud_store::resolve_local_book_path(path, &self.data_dir);
         let path = resolved.as_path();
         self.stop_reading();
         self.sync_page_open = false;
+        self.settings_page_open = false;
         self.zlib_page_open = false;
         if BookFormat::from_path(path).is_none() {
             return Err("只支持 PDF 或 EPUB 文件".to_string());
@@ -584,6 +624,9 @@ impl ReaderApp {
         self.stop_reading();
         self.save_progress_now();
         self.book = None;
+        self.settings_page_open = false;
+        self.sync_page_open = false;
+        self.zlib_page_open = false;
         self.left_tab = LeftTab::Books;
         self.show_left = false;
         self.save_library_now();
@@ -621,6 +664,11 @@ impl ReaderApp {
                 e.bookmarks.sort_by_key(|b| b.page);
                 added = true;
             }
+        }
+        if added {
+            let _ = crate::tombstones::clear_bookmark_deleted(&self.data_dir, &id, page);
+        } else {
+            let _ = crate::tombstones::record_bookmark_deleted(&self.data_dir, &id, page);
         }
         self.save_library_now();
         self.toast(if added { format!("已添加书签：第 {} 页", page + 1) } else { "已移除本书签".to_string() });
@@ -705,8 +753,32 @@ impl ReaderApp {
         }
 
         if self.dirty_cast {
+            // 收集邻近页原生文本做跨页页眉页脚模板比对（native_text_of_page 只读原生文字缓存/原生提取，绝不触发 Vision OCR）
+            let mut neighbor_texts: Vec<String> = Vec::new();
+            let pg = self.page_index;
+            let pc = self.page_count();
+            if let Some(b) = self.book.as_mut() {
+                for delta in [-4isize, -3, -2, -1, 1, 2, 3, 4] {
+                    let np = pg as isize + delta;
+                    if np >= 0 && (np as usize) < pc && np as usize != pg {
+                        let t = b.native_text_of_page(np as usize);
+                        if !t.trim().is_empty() {
+                            neighbor_texts.push(t);
+                        }
+                    }
+                }
+            }
             if let Some(snap) = &self.current_snap {
-                self.page_segments = casting::cast_segments(&snap.text, self.settings.multi_role);
+                let mut segs = casting::cast_segments(&snap.text, self.settings.multi_role);
+                let spans: Vec<(usize, usize)> = segs.iter().map(|s| (s.start, s.end)).collect();
+                let keep = crate::reading_focus::running_segment_keep_mask(&snap.text, &spans, &neighbor_texts);
+                let mut i = 0usize;
+                segs.retain(|_| {
+                    let k = keep.get(i).copied().unwrap_or(true);
+                    i += 1;
+                    k
+                });
+                self.page_segments = segs;
             }
             self.recompute_role_counts();
             self.dirty_cast = false;
@@ -737,6 +809,7 @@ impl ReaderApp {
         while e < snap.text.len() && !snap.text.is_char_boundary(e) { e += 1; }
         if e > s {
             self.selected_range = Some((s, e));
+            self.selection_changed_at = Some(Instant::now());
         }
     }
 
@@ -1030,6 +1103,9 @@ impl ReaderApp {
 
     pub(crate) fn execute_speak_items(&mut self, items: Vec<SpeakItem>, preview_title: Option<String>, page_seg_offset: Option<usize>, force_system: bool) {
         let is_page = preview_title.is_none();
+        self.trans_speak_map.clear();
+        self.trans_tts_session = false;
+        self.inline_page_highlight = false;
 
         // 1. 在线 Edge 路径（默认，除非强制系统或调用方要求系统）
         if !force_system && self.settings.tts_mode == TtsMode::EdgeOnline {
@@ -1155,6 +1231,9 @@ impl ReaderApp {
         self.active_tts_is_edge = false;
         self.preview_label = None;
         self.role_reload_after = None;
+        self.trans_speak_map.clear();
+        self.trans_tts_session = false;
+        self.inline_page_highlight = false;
     }
 
     pub fn preview_role(&mut self, speaker: &str) {
@@ -1206,10 +1285,7 @@ impl ReaderApp {
         self.execute_speak_items(vec![item], Some(title), None, false);
     }
 
-    pub fn speak_translated_text(&mut self, text: &str) {
-        if text.trim().is_empty() || self.ensure_tts().is_err() {
-            return;
-        }
+    fn translated_voice_and_lang(&self) -> (Option<String>, String) {
         let tgt = self.settings.translate.target_lang.clone();
         let (prefix, fallback_lang) = if tgt.starts_with("zh-Hant") {
             ("zh", "zh-TW")
@@ -1224,28 +1300,133 @@ impl ReaderApp {
             let vid = match prefix {
                 "zh" if tgt.starts_with("zh-Hant") => "zh-TW-HsiaoChenNeural",
                 "zh" => "zh-CN-XiaoxiaoNeural",
+                "ja" => "ja-JP-NanamiNeural",
                 _ => "en-US-AriaNeural",
             };
             Some(vid.to_string())
         } else {
-            if self.voices_cache.is_empty() {
-                // 系统模式下声线缓存在 ensure_tts 里已填充
-            }
             curated_voices_from_list(prefix, &self.voices_cache).into_iter().next().map(|v| v.id)
         };
-        let item = SpeakItem {
-            text: text.trim().to_string(),
+        (voice_id, fallback_lang.to_string())
+    }
+
+    fn make_translated_item(&self, text: String, gs: usize, voice_id: &Option<String>, fallback_lang: &str) -> SpeakItem {
+        let ge = gs + text.len();
+        SpeakItem {
+            text,
             speaker: NARRATOR.to_string(),
-            voice_id,
+            voice_id: voice_id.clone(),
             fallback_lang: fallback_lang.to_string(),
             rate: self.settings.speed_factor().clamp(0.6, 2.2),
             pitch: 1.0,
             volume: if self.force_silent_tts { 0.0 } else { 1.0 },
-            post_delay: 0.05,
-            global_start: 0,
-            global_end: 0,
-        };
-        self.execute_speak_items(vec![item], Some("正在朗读译文".to_string()), None, false);
+            post_delay: 0.08,
+            global_start: gs,
+            global_end: ge,
+        }
+    }
+
+    pub fn speak_translated_text(&mut self, text: &str) {
+        self.speak_translated_key(text, self.focus_trans_key.clone());
+    }
+
+    /// 朗读译文（单段）并启用译文文字内部的实时逐词高亮（映射到对应原文段 key 所在行）
+    pub fn speak_translated_key(&mut self, text: &str, key: Option<TransKey>) {
+        let t = text.trim().to_string();
+        if t.is_empty() {
+            return;
+        }
+        if self.settings.tts_mode != TtsMode::EdgeOnline {
+            let _ = self.ensure_tts();
+        }
+        let (voice_id, fallback_lang) = self.translated_voice_and_lang();
+        let item = self.make_translated_item(t.clone(), 0, &voice_id, &fallback_lang);
+        let len = item.text.len();
+        self.execute_speak_items(vec![item], Some("朗读译文".to_string()), None, false);
+        if let Some(k) = key {
+            self.trans_speak_map = vec![TransSpeakMap { global_range: (0, len), text: t, key: k }];
+        }
+    }
+
+    /// 连读整页已翻译完成的段落，逐段/逐词实时高亮右栏译文，开启 auto_next_page 时自动翻页续读译文
+    pub fn start_reading_page_translation(&mut self) {
+        if self.book.is_none() {
+            return;
+        }
+        self.ensure_page_current();
+        if self.settings.tts_mode != TtsMode::EdgeOnline {
+            let _ = self.ensure_tts();
+        }
+        let (voice_id, fallback_lang) = self.translated_voice_and_lang();
+        let mut items: Vec<SpeakItem> = Vec::new();
+        let mut maps: Vec<TransSpeakMap> = Vec::new();
+        let mut cursor = 0usize;
+        if let Some(snap) = &self.current_snap {
+            for p in &snap.paras {
+                if snap.text.get(p.start..p.end).map(|s| s.trim().chars().count() < 2).unwrap_or(true) {
+                    continue;
+                }
+                let key = TransKey {
+                    target_lang: self.settings.translate.target_lang.clone(),
+                    page: self.page_index,
+                    start: p.start,
+                    end: p.end,
+                };
+                let Some(pair) = self.tr_results.get(&key) else { continue };
+                if pair.error.is_some() {
+                    continue;
+                }
+                let t = pair.translated.trim().to_string();
+                if t.is_empty() {
+                    continue;
+                }
+                let item = self.make_translated_item(t.clone(), cursor, &voice_id, &fallback_lang);
+                let gs = item.global_start;
+                let ge = item.global_end;
+                cursor = ge + 4;
+                items.push(item);
+                maps.push(TransSpeakMap { global_range: (gs, ge), text: t, key });
+            }
+        }
+        if items.is_empty() {
+            self.translate_whole_page_compare();
+            self.toast("本页译文还没准备好，已先开始整页翻译；译完后再点「连读译文」即可跟读高亮");
+            return;
+        }
+        let p = self.page_index;
+        self.execute_speak_items(items, Some("连读译文".to_string()), None, false);
+        self.trans_speak_map = maps;
+        self.trans_tts_session = true;
+        self.trans_session_page = p;
+        self.reading_page_index = p;
+    }
+
+    pub fn trans_row_is_playing(&self, key: &TransKey) -> bool {
+        if !self.tts_snap.active {
+            return false;
+        }
+        self.trans_speak_map.iter().any(|m| {
+            &m.key == key && self.tts_snap.seg_global_range.map(|cs| {
+                let a0 = m.global_range.0.max(cs.0);
+                let b0 = m.global_range.1.min(cs.1);
+                a0 < b0
+            }).unwrap_or(false)
+        })
+    }
+
+    /// 返回右栏 row_text 内当前正在朗读的词的局部字节区间（精确映射、严格字符边界安全）
+    pub fn trans_highlight_word_for_row(&self, key: &TransKey, row_text: &str) -> Option<(usize, usize)> {
+        if !self.tts_snap.active || !self.trans_row_is_playing(key) {
+            return None;
+        }
+        let (ws, we) = self.tts_snap.word_global_range?;
+        let m = self.trans_speak_map.iter().find(|m| &m.key == key)?;
+        let a0 = ws.max(m.global_range.0);
+        let b0 = we.min(m.global_range.1);
+        if b0 <= a0 {
+            return None;
+        }
+        map_local_word_into_row(&m.text, a0 - m.global_range.0, b0 - m.global_range.0, row_text)
     }
 
     fn reset_sleep_timer(&mut self) {
@@ -1259,7 +1440,9 @@ impl ReaderApp {
     }
 
     pub fn current_active_word_range(&self) -> Option<(usize, usize)> {
-        if self.reading_session && self.reading_page_index == self.page_index {
+        if (self.reading_session && self.reading_page_index == self.page_index)
+            || (self.inline_page_highlight && self.tts_snap.active && self.reading_page_index == self.page_index)
+        {
             self.tts_snap.word_global_range
         } else {
             None
@@ -1267,7 +1450,9 @@ impl ReaderApp {
     }
 
     pub fn current_active_seg_range(&self) -> Option<(usize, usize)> {
-        if self.reading_session && self.reading_page_index == self.page_index {
+        if (self.reading_session && self.reading_page_index == self.page_index)
+            || (self.inline_page_highlight && self.tts_snap.active && self.reading_page_index == self.page_index)
+        {
             self.tts_snap.seg_global_range
         } else {
             None
@@ -1314,6 +1499,8 @@ impl ReaderApp {
             e.last_block_index = bi;
             e.last_block_offset = boff;
             e.total_pages = pc;
+            // 每次阅读位置更新都刷新最近阅读时间：合并时按最新阅读时间取胜，绝不取最大百分比覆盖回退
+            e.last_opened = crate::persist::now_secs();
         }
         self.persist_dirty = true;
     }
@@ -1365,4 +1552,92 @@ fn clean_subtitle_text(raw: &str) -> String {
     out
 }
 
+/// 将一段被朗读文本中的局部字节区间 [ls, le) 映射到展示文本 row_text 中的精确字符边界位置
+pub fn map_local_word_into_row(map_text: &str, ls: usize, le: usize, row_text: &str) -> Option<(usize, usize)> {
+    if le <= ls || le > map_text.len() {
+        return None;
+    }
+    if !map_text.is_char_boundary(ls) || !map_text.is_char_boundary(le) {
+        return None;
+    }
+    let base = row_text.find(map_text).unwrap_or(0);
+    let a = base + ls;
+    let b = base + le;
+    if b > row_text.len() || !row_text.is_char_boundary(a) || !row_text.is_char_boundary(b) {
+        return None;
+    }
+    Some((a, b))
+}
 
+
+impl ReaderApp {
+    /// PDF 原版缩放调整（25%–400%），记录变更时刻用于 140ms 停稳高清重绘
+    pub fn adjust_pdf_zoom(&mut self, delta: f32) {
+        self.pdf_zoom = (self.pdf_zoom + delta).clamp(0.25, 4.0);
+        self.pdf_zoom_changed_at = Some(std::time::Instant::now());
+    }
+
+    pub fn reset_pdf_zoom(&mut self) {
+        self.pdf_zoom = 1.0;
+        self.pdf_zoom_changed_at = Some(std::time::Instant::now());
+    }
+
+    /// 切换专注模式：0 关闭 -> 1 周边淡化 -> 2 背景高亮 -> 0
+    pub fn cycle_focus_mode(&mut self) {
+        self.settings.focus_mode = (self.settings.focus_mode + 1) % 3;
+        self.save_settings_now();
+    }
+
+    fn focused_paragraph_start_for_action(&self) -> Option<(usize, usize)> {
+        let paras = &self.current_snap.as_ref()?.paras;
+        if let Some((s, _)) = self.selected_range {
+            if let Some(p) = paras.iter().find(|p| s >= p.start && s < p.end) {
+                return Some((p.start, p.end));
+            }
+        }
+        if let Some((as_s, _)) = self.current_active_seg_range() {
+            if let Some(p) = paras.iter().find(|p| as_s >= p.start && as_s < p.end) {
+                return Some((p.start, p.end));
+            }
+        }
+        if let Some(a) = self.focus_para_anchor {
+            if let Some(p) = paras.iter().find(|p| a >= p.start && a < p.end) {
+                return Some((p.start, p.end));
+            }
+        }
+        paras.iter().find(|p| !matches!(p.kind, crate::model::BlockKind::Heading(_))).map(|p| (p.start, p.end))
+    }
+
+    /// 按 3 或工具条按钮切换当前段的「一句一行」显示（不改源文本与字节偏移）
+    pub fn toggle_sentence_split_focus(&mut self) {
+        self.ensure_page_current();
+        if let Some((ps, pe)) = self.focused_paragraph_start_for_action() {
+            if self.sentence_split_paras.contains(&ps) {
+                self.sentence_split_paras.remove(&ps);
+                self.toast("已恢复整段显示");
+            } else {
+                self.sentence_split_paras.insert(ps);
+                self.toast("当前段已按句拆行");
+            }
+            let _ = pe;
+        }
+    }
+
+    /// 专注模式下 ↑ / ↓ 在当前页段落间移动聚焦位置
+    pub fn move_focus_para(&mut self, dir: isize) {
+        self.ensure_page_current();
+        let Some(snap) = &self.current_snap else { return };
+        let body: Vec<usize> = snap.paras.iter()
+            .filter(|p| !matches!(p.kind, crate::model::BlockKind::Heading(_)) && p.end > p.start)
+            .map(|p| p.start)
+            .collect();
+        if body.is_empty() { return; }
+        let cur_idx = self.focus_para_anchor
+            .and_then(|a| body.iter().position(|&s| s == a))
+            .unwrap_or(0);
+        let next_idx = ((cur_idx as isize + dir).max(0) as usize).min(body.len() - 1);
+        let next_start = body[next_idx];
+        self.focus_para_anchor = Some(next_start);
+        self.reveal_para_start = Some(next_start);
+    }
+}

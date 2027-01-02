@@ -107,17 +107,23 @@ fn store_path(data_dir: &Path) -> PathBuf {
 }
 
 pub fn load_store(data_dir: &Path) -> ExternalSyncStore {
-    fs::read_to_string(store_path(data_dir))
+    let mut store: ExternalSyncStore = fs::read_to_string(store_path(data_dir))
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    let t = crate::tombstones::load(data_dir);
+    crate::tombstones::filter_external_notes(&mut store, &t);
+    store
 }
 
 pub fn save_store(data_dir: &Path, store: &ExternalSyncStore) -> Result<(), String> {
     fs::create_dir_all(data_dir).map_err(|e| format!("创建数据目录失败：{e}"))?;
     let p = store_path(data_dir);
     let tmp = p.with_extension("json.tmp");
-    let txt = serde_json::to_string_pretty(store).map_err(|e| e.to_string())?;
+    let mut filtered = store.clone();
+    let t = crate::tombstones::load(data_dir);
+    crate::tombstones::filter_external_notes(&mut filtered, &t);
+    let txt = serde_json::to_string_pretty(&filtered).map_err(|e| e.to_string())?;
     fs::write(&tmp, txt).map_err(|e| format!("写入同步缓存失败：{e}"))?;
     fs::rename(&tmp, &p).map_err(|e| format!("保存同步缓存失败：{e}"))
 }

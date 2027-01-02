@@ -26,9 +26,10 @@ fn ui_icloud_enable_external_update_and_disable_migrate_back() {
 
     let mut h = HeadlessUi::new(1360.0, 880.0, 1.0);
     h.step(&mut app, 4, 20);
-    assert!(h.click_label(&mut app, "笔记与云同步", true));
+    assert!(h.click_label(&mut app, "设置", true));
     h.step(&mut app, 5, 20);
-    assert!(h.has_label("iCloud 云盘") && h.has_label("开启 iCloud 同步"));
+    assert!(app.settings_page_open, "点击书架「设置」后应打开设置页");
+    assert!(h.has_label("iCloud 云盘") && h.has_label("开启 iCloud 同步"), "iCloud 设置集中在设置页");
 
     // 真实点击「开启 iCloud 同步」
     assert!(h.click_label(&mut app, "开启 iCloud 同步", true));
@@ -69,8 +70,8 @@ fn ui_icloud_enable_external_update_and_disable_migrate_back() {
     assert!((app.settings.font_size - 24.0).abs() < 0.01, "远端 iCloud 配置变更应热加载到内存：font_size={}", app.settings.font_size);
     assert_eq!(app.settings.paper_theme, crate::theme::PaperTheme::EyeGreen);
 
-    // 点「关闭并回迁本机」-> 云端最新值（24.0）回写到本地 settings.json
-    assert!(h.click_label(&mut app, "关闭并回迁本机", true));
+    // 在设置页点「关闭同步」-> 云端最新值（24.0）回写到本地 settings.json
+    assert!(h.click_label(&mut app, "关闭同步", true));
     h.step(&mut app, 5, 20);
     assert!(!app.icloud_cfg.enabled);
     let local_s = crate::persist::load_settings(&local);

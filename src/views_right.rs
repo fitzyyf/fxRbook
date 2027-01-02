@@ -107,7 +107,7 @@ impl ReaderApp {
         });
 
         ui.row().w_fill().items_center().justify_between().children(|ui| {
-            section_label(ui, "角色声线 · 点「微调」就地修改");
+            section_label(ui, "角色声线");
         });
 
         // 预热声线列表（若 TTS 未启动过，也要能从系统读到声线）
@@ -262,26 +262,42 @@ impl ReaderApp {
                     });
                 }
 
-                section_label(ui, "目标语言（点选即切换）");
-                let mut chosen_lang: Option<String> = None;
-                for chunk in lang_opts.chunks(3) {
-                    ui.row().w_fill().gap(6.0).children(|ui| {
-                        for (code, label) in chunk {
-                            let is_cur = self.settings.translate.target_lang == *code;
-                            let btn = if is_cur {
-                                ui.button(*label).primary().small().w(104.0)
-                            } else {
-                                ui.button(*label).outline().small().w(104.0)
-                            };
-                            if btn.aria_label(format!("目标语言 {}", label)).clicked() {
-                                chosen_lang = Some(code.clone());
-                            }
+                let cur_lang_label = lang_opts.iter().find(|(c, _)| *c == self.settings.translate.target_lang)
+                    .map(|(_, l)| *l).unwrap_or("English");
+                let mf_color = ui.theme().muted_foreground;
+                if self.page_compare {
+                    ui.row().w_fill().items_center().justify_between().children(|ui| {
+                        ui.text(format!("目标语言：{cur_lang_label}")).text_size(12).text_color(mf_color);
+                        let t_lbl = if self.show_trans_lang_picker { "收起" } else { "更换" };
+                        if ui.button(t_lbl).outline().small().clicked() {
+                            self.show_trans_lang_picker = !self.show_trans_lang_picker;
                         }
                     });
+                } else {
+                    section_label(ui, "目标语言");
+                }
+                let mut chosen_lang: Option<String> = None;
+                if !self.page_compare || self.show_trans_lang_picker {
+                    for chunk in lang_opts.chunks(3) {
+                        ui.row().w_fill().gap(6.0).children(|ui| {
+                            for (code, label) in chunk {
+                                let is_cur = self.settings.translate.target_lang == *code;
+                                let btn = if is_cur {
+                                    ui.button(*label).primary().small().w(104.0)
+                                } else {
+                                    ui.button(*label).outline().small().w(104.0)
+                                };
+                                if btn.aria_label(format!("目标语言 {}", label)).clicked() {
+                                    chosen_lang = Some(code.clone());
+                                }
+                            }
+                        });
+                    }
                 }
                 if let Some(tl) = chosen_lang {
                     if self.settings.translate.target_lang != tl {
                         self.settings.translate.target_lang = tl.clone();
+                        self.show_trans_lang_picker = false;
                         settings_changed = true;
                         if self.focus_trans_key.as_ref().map(|k| k.target_lang != tl).unwrap_or(false) {
                             self.focus_trans_key = None;
@@ -299,8 +315,7 @@ impl ReaderApp {
                 if ui.button("译当前句").primary().small().w_fill().clicked() {
                     self.translate_current_focus_sentence();
                 }
-                let cmp_label = if self.page_compare { "退出对照" } else { "整页对照" };
-                if ui.button(cmp_label).outline().small().w_fill().clicked() {
+                if !self.page_compare && ui.button("整页对照").outline().small().w_fill().clicked() {
                     toggle_compare = true;
                 }
             });
@@ -318,10 +333,7 @@ impl ReaderApp {
                 let rows = self.current_page_compare_rows();
                 let total = rows.len();
                 let done = rows.iter().filter(|(_, _, p, _)| p.as_ref().map(|x| x.error.is_none() && !x.translated.is_empty()).unwrap_or(false)).count();
-                ui.row().w_fill().items_center().justify_between().children(|ui| {
-                    ui.text(format!("左右对照 · {done}/{total} 段")).text_size(12).muted();
-                    ui.text("点击左右同一段联动高亮").text_size(12).muted();
-                });
+                ui.text(format!("对照已译 {done}/{total} 段")).text_size(12).muted();
             }
 
             // 当前选中句/段译文聚焦卡（两种模式下都可用，点击对照行也会联动到这里）
@@ -341,7 +353,7 @@ impl ReaderApp {
                         ui.text(&p.translated).text_size(15).line_height(24).w_fill().text_color(theme.foreground);
                     }
                 } else {
-                    ui.text("点上方「译当前句」，或点正文句子再译。").text_size(13).line_height(20).text_color(theme.muted_foreground).w_fill();
+                    ui.text("点击正文句子即可翻译").text_size(13).line_height(20).text_color(theme.muted_foreground).w_fill();
                 }
                 if let Some((_, p)) = &focus_snapshot {
                     if !p.translated.is_empty() {
@@ -359,7 +371,7 @@ impl ReaderApp {
 
             if self.settings.translate.engine == TranslateEngine::OnlineAuto {
                 ui.column().w_fill().pt(2.0).children(|ui| {
-                    muted_text(ui, "在线通道自动切换 · 本地缓存");
+                    muted_text(ui, "已开启译文缓存");
                 });
             }
         });
@@ -398,7 +410,7 @@ impl ReaderApp {
                         *retry = true;
                     }
                 } else {
-                    let lbl = if p.provider == "缓存译文" { "译文已就绪 · 本地缓存".to_string() } else { format!("译文已就绪 · {}", p.provider) };
+                    let lbl = if p.provider == "缓存译文" { "译文已就绪 · 本地缓存".to_string() } else { format!("译文已就绪 · {}", p.provider.replace(" 在线翻译", "")) };
                     ui.text(lbl).text_size(12).text_color(theme.muted_foreground).truncate();
                 }
             } else if self.is_translating_any() {

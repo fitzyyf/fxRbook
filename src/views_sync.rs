@@ -1,10 +1,9 @@
 //! 「笔记与阅读同步」页：苹果图书与微信读书统一书架进度 + 合并划线批注视图（普通组件、低文字密度）。
 
-use cpui::{Color, FileDialog, IconName, Ui};
+use cpui::{Color, FileDialog, Ui};
 
 use crate::external_sync::{build_merged_groups, notes_for_group, ExternalNote, SyncSource};
 use crate::state::ReaderApp;
-use crate::icloud_store;
 use crate::ui_kit::trigger_open_dialog;
 
 fn trunc(s: &str, n: usize) -> String {
@@ -69,7 +68,7 @@ fn draw_group_card(
                     }
                 });
             } else if src.has_drm && src.source == SyncSource::AppleBooks && src.progress_known {
-                ui.text("DRM 书仅同步进度与笔记").text_size(10).text_color(muted_fg);
+                ui.text("受保护的书仅同步进度与笔记").text_size(10).text_color(muted_fg);
             }
         }
     });
@@ -97,8 +96,7 @@ impl ReaderApp {
         let qr_visible = self.ext_qr_session.is_some() || self.ext_qr_bitmap.is_some();
         let qr_h = if qr_visible { 174.0 + 10.0 } else { 0.0 };
         // 内列 Fixed 高度：source(80) + gap(10) + [cookie] + [qr] + filter(30) + gap(10) + main_h + 余量
-        let ic_h = 62.0 + 10.0;
-        let main_h = (inner_h - ic_h - 80.0 - 10.0 - cookie_h - qr_h - 30.0 - 10.0 - 8.0).max(220.0);
+        let main_h = (inner_h - 80.0 - 10.0 - cookie_h - qr_h - 30.0 - 10.0 - 8.0).max(220.0);
 
         ui.column().w(win_w).h(win_h).bg(bg).children(|ui| {
             // 顶部标题栏
@@ -113,21 +111,18 @@ impl ReaderApp {
                 .drag_window()
                 .children(|ui| {
                     ui.row().items_center().gap(10.0).children(|ui| {
-                        if ui.button("返回书架").ghost().small().icon(IconName::ChevronLeft).icon_only().tooltip("返回书架").clicked() {
+                        if ui.button("返回书架").outline().small().clicked() {
                             self.sync_page_open = false;
                         }
-                        if ui.button("书架").ghost().small().clicked() {
-                            self.sync_page_open = false;
-                        }
-                        ui.text("笔记与阅读同步").font_bold().text_size(19).text_color(fg);
+                        ui.text("笔记同步").font_bold().text_size(19).text_color(fg);
                     });
                     ui.row().items_center().gap(10.0).children(|ui| {
-                        let st = if self.ext_sync_status.is_empty() { "点击左侧书目可聚焦单本笔记".to_string() } else { trunc(&self.ext_sync_status, 28) };
+                        let st = if self.ext_sync_status.is_empty() { format!("共 {} 条笔记", self.ext_store.notes.len()) } else { trunc(&self.ext_sync_status, 40) };
                         ui.text(st).text_size(12).text_color(muted_fg);
-                        if ui.button("导出汇总 MD").outline().small().clicked() {
+                        if ui.button("导出笔记").outline().small().clicked() {
                             self.export_combined_notes_markdown();
                         }
-                        if ui.button("导入图书").ghost().small().clicked() {
+                        if ui.button("导入图书").outline().small().clicked() {
                             trigger_open_dialog(ui);
                         }
                     });
@@ -141,42 +136,6 @@ impl ReaderApp {
             let wr_logged = !self.weread_cookie_cached.is_empty();
 
             ui.column().w(inner_w).h(inner_h).ml(left_pad).gap(10.0).children(|ui| {
-                // iCloud 云盘卡（固定高度 62）：配置/进度/笔记存储位置开关
-                ui.row().w(inner_w).h(62.0).bg(surf).rounded(10).px(12).items_center().justify_between().gap(10.0).children(|ui| {
-                    ui.row().items_center().gap(8.0).children(|ui| {
-                        ui.text("●").text_size(12).text_color(if self.icloud_cfg.enabled { Color::hex(0x16A34A) } else { muted_fg });
-                        ui.text("iCloud 云盘").font_medium().text_size(14).text_color(fg);
-                        let sub = if self.icloud_cfg.enabled {
-                            "已开启 · 配置/书架进度/笔记存到个人云盘，换 Mac 自动带上".to_string()
-                        } else {
-                            "未开启（目前只存本机）· 开启后写入访达「iCloud 云盘/FxRbook」".to_string()
-                        };
-                        ui.text(sub).text_size(12).text_color(muted_fg);
-                    });
-                    ui.row().items_center().gap(8.0).children(|ui| {
-                        let ck_lbl = if self.icloud_cfg.sync_cookie { "Cookie同步：开" } else { "Cookie同步：关" };
-                        if ui.button(ck_lbl).ghost().small().tooltip("是否把微信读书登录 Cookie 一起放进个人 iCloud 目录（默认关闭）").clicked() {
-                            self.toggle_icloud_cookie_pref();
-                        }
-                        if self.icloud_cfg.enabled {
-                            if ui.button("关闭并回迁本机").outline().small().clicked() {
-                                self.disable_icloud_from_ui();
-                            }
-                        } else if ui.button("开启 iCloud 同步").primary().small().clicked() {
-                            self.enable_icloud_from_ui();
-                        }
-                        if ui.button("打开云盘目录").outline().small().clicked() {
-                            let target = if self.icloud_cfg.cloud_dir.as_os_str().is_empty() {
-                                icloud_store::default_icloud_root()
-                            } else {
-                                self.icloud_cfg.cloud_dir.clone()
-                            };
-                            let _ = std::fs::create_dir_all(&target);
-                            let _ = std::process::Command::new("open").arg(&target).spawn();
-                        }
-                    });
-                });
-
                 // 两个来源卡（固定高度 80）
                 ui.row().w(inner_w).h(80.0).gap(12.0).children(|ui| {
                     ui.column().w(card_w).h(80.0).bg(surf).rounded(10).p(10).gap(6).children(|ui| {
@@ -185,7 +144,7 @@ impl ReaderApp {
                                 ui.text("●").text_size(12).text_color(if apple_books_n > 0 { Color::hex(0x16A34A) } else { muted_fg });
                                 ui.text("苹果图书（系统）").font_medium().text_size(14).text_color(fg);
                             });
-                            ui.text(format!("书架 {apple_books_n} 本 · 划线批注 {apple_notes_n} 条")).text_size(12).text_color(muted_fg);
+                            ui.text(format!("{apple_books_n} 本书 · {apple_notes_n} 条笔记")).text_size(12).text_color(muted_fg);
                         });
                         ui.row().w(card_w - 20.0).items_center().gap(10.0).children(|ui| {
                             if self.ext_sync_busy {
@@ -193,7 +152,7 @@ impl ReaderApp {
                             } else if ui.button("同步本机图书").outline().small().clicked() {
                                 self.start_apple_sync();
                             }
-                            ui.text("本地无 DRM 书可直接读 · 云端历史划线也汇总").text_size(11).text_color(muted_fg);
+                            ui.text("本地书可直接读，笔记全部汇总").text_size(11).text_color(muted_fg);
                         });
                     });
 
@@ -206,9 +165,9 @@ impl ReaderApp {
                             let label = if wr_notes_n > 0 {
                                 format!("{} 本 · {} 条笔记", wr_books_n, wr_notes_n)
                             } else if wr_logged {
-                                "Cookie 已保存（可点同步刷新）".to_string()
+                                "已登录".to_string()
                             } else {
-                                "未登录（可扫码/Cookie/导文件）".to_string()
+                                "未登录".to_string()
                             };
                             ui.text(label).text_size(12).text_color(muted_fg);
                         });
@@ -243,7 +202,7 @@ impl ReaderApp {
                     ui.row().w(inner_w).h(44.0).bg(surf).rounded(8).p(6).items_center().gap(8.0).children(|ui| {
                         let input_w = (inner_w - 250.0).max(240.0);
                         ui.text_input(&mut self.ext_cookie_buf)
-                            .placeholder("粘贴 weread.qq.com 的 Cookie（如 wr_skey=...; wr_vid=...）")
+                            .placeholder("粘贴浏览器里的微信读书 Cookie")
                             .password()
                             .w(input_w)
                             .small();
@@ -278,7 +237,7 @@ impl ReaderApp {
                         ui.column().w(info_w).gap(8.0).children(|ui| {
                             ui.text("微信扫码登录微信读书").font_medium().text_size(15).text_color(fg);
                             ui.text(if self.ext_qr_status.is_empty() { "请用微信扫码" } else { &self.ext_qr_status }).text_size(13).text_color(accent).w(info_w).truncate();
-                            ui.text("用于拉取你的书架、划线与批注。登录态只保存在本机。").text_size(12).text_color(muted_fg).w(info_w);
+                            ui.text("拉取书架与笔记 · 登录信息只存本机").text_size(12).text_color(muted_fg).w(info_w);
                             if ui.button("取消扫码").outline().small().clicked() {
                                 self.cancel_weread_qr();
                             }
@@ -313,6 +272,7 @@ impl ReaderApp {
                 let groups = build_merged_groups(&self.ext_store, sf, &q);
                 let selected_key = self.ext_selected_group.clone();
 
+                let mut pending_del_note: Option<String> = None;
                 ui.row().w(inner_w).h(main_h).gap(12.0).children(|ui| {
                     ui.column().w(left_w).h(main_h).bg(surf).rounded(10).p(8).gap(6).children(|ui| {
                         ui.row().w(left_w - 16.0).h(24.0).items_center().justify_between().children(|ui| {
@@ -341,13 +301,17 @@ impl ReaderApp {
                                 if !extra_groups.is_empty() {
                                     let extra_notes: usize = extra_groups.iter().map(|g| g.note_count).sum();
                                     let btn_lbl = if self.ext_show_cloud_books {
-                                        format!("收起云端历史书目（{} 本）", extra_groups.len())
+                                        format!("收起云端书目（{} 本）", extra_groups.len())
                                     } else {
-                                        format!("展开云端历史书目 {} 本 · {} 条", extra_groups.len(), extra_notes)
+                                        format!("展开云端书目（{} 本）", extra_groups.len())
                                     };
-                                    if ui.button(btn_lbl).ghost().small().w(scroll_w - 34.0).clicked() {
-                                        self.ext_show_cloud_books = !self.ext_show_cloud_books;
-                                    }
+                                    ui.row().w(scroll_w - 20.0).justify_center().children(|ui| {
+                                        let resp = ui.button(btn_lbl).outline().small().response();
+                                        ui.tooltip(&resp, format!("共 {} 条历史笔记（未下载到本机的书）", extra_notes));
+                                        if resp.clicked() {
+                                            self.ext_show_cloud_books = !self.ext_show_cloud_books;
+                                        }
+                                    });
                                     if self.ext_show_cloud_books {
                                         for g in extra_groups.iter().take(120) {
                                             draw_group_card(self, ui, g, left_w, surf, muted_bg, fg, muted_fg, &selected_key);
@@ -363,7 +327,7 @@ impl ReaderApp {
                             let title = groups.iter().find(|g| &g.key == k).map(|g| g.title.clone()).unwrap_or_else(|| "所选书目".into());
                             format!("笔记 · {}", trunc(&title, 22))
                         } else {
-                            "两平台合并笔记（最新优先）".to_string()
+                            "全部笔记（最新优先）".to_string()
                         };
                         ui.text(header).font_medium().text_size(13).text_color(fg).w(right_w - 20.0).truncate();
 
@@ -396,11 +360,11 @@ impl ReaderApp {
                                 if notes.is_empty() {
                                     ui.column().w(note_inner_w).py(16.0).gap(6.0).children(|ui| {
                                         ui.text("暂无匹配笔记").text_size(13).text_color(muted_fg);
-                                        ui.text("同步苹果图书、扫码微信读书或导入笔记文件后，这里会把两边的划线与批注放在一起看。").text_size(12).text_color(muted_fg).w(note_inner_w);
+                                        ui.text("同步苹果图书或微信读书后，笔记会汇总到这里").text_size(12).text_color(muted_fg).w(note_inner_w);
                                     });
                                 }
                                 for n in &notes {
-                                    let title_short = if n.book_title.starts_with("未下载书目 · ") { "云端历史书目（未下载到本机）".to_string() } else { trunc(&n.book_title, 20) };
+                                    let title_short = if n.book_title.starts_with("未下载书目 · ") { "云端书目（未下载）".to_string() } else { trunc(&n.book_title, 20) };
                                     let kind = n.kind_label.clone();
                                     let date = n.date_str.clone();
                                     let meta_color = if n.source == SyncSource::AppleBooks { Color::hex(0x3B82F6) } else { Color::hex(0x16A34A) };
@@ -415,7 +379,12 @@ impl ReaderApp {
                                                     ui.text("批注").text_size(10).text_color(accent);
                                                 }
                                             });
-                                            ui.text(date).text_size(11).text_color(muted_fg);
+                                            ui.row().items_center().gap(8.0).children(|ui| {
+                                                ui.text(date).text_size(11).text_color(muted_fg);
+                                                if ui.button("删除").ghost().small().tooltip("删除这条笔记，云同步时不会恢复").clicked() {
+                                                    pending_del_note = Some(n.id.clone());
+                                                }
+                                            });
                                         });
                                         if !n.text.is_empty() {
                                             ui.text(&n.text).text_size(13).text_color(fg).w(note_inner_w - 20.0);
@@ -431,6 +400,13 @@ impl ReaderApp {
                         });
                     });
                 });
+
+                if let Some(nid) = pending_del_note {
+                    crate::tombstones::record_note_deleted(&self.data_dir, &nid).ok();
+                    self.ext_store.notes.retain(|x| x.id != nid);
+                    let _ = crate::external_sync::save_store(&self.data_dir, &self.ext_store);
+                    self.toast("已删除这条笔记");
+                }
             });
         });
     }

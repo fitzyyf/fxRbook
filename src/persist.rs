@@ -49,6 +49,10 @@ pub struct Settings {
     pub show_left_toc: bool,
     #[serde(default)]
     pub update_include_preview: bool,
+    #[serde(default)]
+    pub focus_mode: u8, // 0=关闭，1=周边淡化，2=背景高亮
+    #[serde(default)]
+    pub library_list_view: bool,
 }
 
 fn default_font_size() -> f32 {
@@ -88,6 +92,8 @@ impl Default for Settings {
             show_right_panel: true,
             show_left_toc: false,
             update_include_preview: false,
+            focus_mode: 0,
+            library_list_view: false,
         }
     }
 }
@@ -184,19 +190,43 @@ pub fn load_json_or_default<T: for<'de> Deserialize<'de> + Default>(path: &Path)
 }
 
 pub fn save_settings(data_dir: &Path, s: &Settings) -> Result<(), String> {
-    atomic_write_json(&crate::icloud_store::state_file_path(data_dir, "settings.json"), s)
+    // API Key 单独写入本机 credentials.json（0600），settings.json（本地与 iCloud）绝不落 Key
+    let _ = crate::credentials::save_api_key(data_dir, &s.translate.api_key);
+    let mut clean = s.clone();
+    clean.translate.api_key.clear();
+    atomic_write_json(&crate::icloud_store::state_file_path(data_dir, "settings.json"), &clean)
 }
 
 pub fn load_settings(data_dir: &Path) -> Settings {
-    load_json_or_default(&crate::icloud_store::state_file_path(data_dir, "settings.json"))
+    let mut s: Settings = load_json_or_default(&crate::icloud_store::state_file_path(data_dir, "settings.json"));
+    let cred_file = data_dir.join("credentials.json");
+    let cred = crate::credentials::load_api_key(data_dir);
+    if cred_file.is_file() {
+        s.translate.api_key = cred;
+    } else if !s.translate.api_key.trim().is_empty() {
+        // 兼容旧版：把原来明文放在 settings.json 里的 Key 迁移到本机凭据文件，并从 settings.json 抹掉
+        let legacy = s.translate.api_key.clone();
+        let _ = crate::credentials::save_api_key(data_dir, &legacy);
+        let mut clean = s.clone();
+        clean.translate.api_key.clear();
+        let _ = atomic_write_json(&crate::icloud_store::state_file_path(data_dir, "settings.json"), &clean);
+        s.translate.api_key = legacy;
+    }
+    s
 }
 
 pub fn save_library(data_dir: &Path, entries: &[LibraryEntry]) -> Result<(), String> {
-    atomic_write_json(&crate::icloud_store::state_file_path(data_dir, "library.json"), &entries)
+    let mut filtered = entries.to_vec();
+    let t = crate::tombstones::load(data_dir);
+    crate::tombstones::filter_library_bookmarks(&mut filtered, &t);
+    atomic_write_json(&crate::icloud_store::state_file_path(data_dir, "library.json"), &filtered)
 }
 
 pub fn load_library(data_dir: &Path) -> Vec<LibraryEntry> {
-    load_json_or_default(&crate::icloud_store::state_file_path(data_dir, "library.json"))
+    let mut entries: Vec<LibraryEntry> = load_json_or_default(&crate::icloud_store::state_file_path(data_dir, "library.json"));
+    let t = crate::tombstones::load(data_dir);
+    crate::tombstones::filter_library_bookmarks(&mut entries, &t);
+    entries
 }
 
 #[cfg(test)]

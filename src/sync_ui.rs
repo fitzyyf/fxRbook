@@ -39,7 +39,7 @@ fn run_worker(cmd_rx: mpsc::Receiver<ExtCommand>, ev_tx: mpsc::Sender<ExtEvent>,
                 match sync_apple_books(&data_dir) {
                     Ok(r) => {
                         let store = load_store(&data_dir);
-                        let msg = format!("苹果图书已同步：书架 {} 本（{} 本可直接在阅伴读），划线与批注 {} 条", r.shelf_books, r.readable_books, r.highlights + r.notes);
+                        let msg = format!("苹果同步完成：{} 本可读 · {} 条笔记", r.readable_books, r.highlights + r.notes);
                         let _ = ev_tx.send(ExtEvent::StoreUpdated { store, message: msg });
                     }
                     Err(e) => {
@@ -119,7 +119,7 @@ fn run_worker(cmd_rx: mpsc::Receiver<ExtCommand>, ev_tx: mpsc::Sender<ExtEvent>,
                         if let Err(e) = save_store(&data_dir, &store) {
                             let _ = ev_tx.send(ExtEvent::Failed { message: e, clear_qr: false });
                         } else {
-                            let msg = format!("微信读书笔记导入完成：新增 {} 条笔记（重复项已自动跳过）", added);
+                            let msg = format!("微信笔记导入完成：新增 {} 条笔记（已自动去重）", added);
                             let _ = ev_tx.send(ExtEvent::StoreUpdated { store, message: msg });
                         }
                     }
@@ -137,6 +137,7 @@ impl ReaderApp {
         self.stop_reading();
         self.book = None;
         self.sync_page_open = true;
+        self.settings_page_open = false;
         self.ext_store = load_store(&self.data_dir);
         self.icloud_cfg = crate::icloud_store::load_cloud_config(&self.data_dir);
         self.weread_cookie_cached = load_cookie(&self.data_dir);

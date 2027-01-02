@@ -13,18 +13,21 @@ use crate::state::{
 
 impl ReaderApp {
     pub(crate) fn enqueue_translation(&mut self, key: TransKey, text: String, source_lang: Option<String>) -> bool {
+        self.enqueue_translation_inner(key, text, source_lang, false)
+    }
+
+    pub(crate) fn enqueue_translation_inner(&mut self, key: TransKey, text: String, source_lang: Option<String>, is_auto_prefetch: bool) -> bool {
         if text.trim().is_empty() {
             self.toast("没有可翻译的文字");
             return false;
         }
-        if let Some(existing) = self.tr_results.get(&key) {
-            if existing.error.is_none() && !existing.translated.is_empty() {
+        if self.tr_results.get(&key).map(|p| p.error.is_none() && !p.translated.is_empty()).unwrap_or(false)
+            || self.tr_staged.contains_key(&key)
+            || self.tr_pending.values().any(|k| k == &key)
+        {
+            if !is_auto_prefetch {
                 self.focus_trans_key = Some(key);
-                return true;
             }
-        }
-        if self.tr_pending.values().any(|k| k == &key) {
-            self.focus_trans_key = Some(key);
             return true;
         }
 
@@ -33,6 +36,7 @@ impl ReaderApp {
         let cancel = Arc::new(AtomicBool::new(false));
         let settings = self.settings.translate.clone();
         let cache_dir = self.data_dir.join("tr_cache");
+        let src_fp = crate::reading_focus::translation_fingerprint(&text);
         let job = TrJob {
             req_id,
             key: key.clone(),
@@ -48,10 +52,15 @@ impl ReaderApp {
         }
         self.tr_cancels.insert(req_id, cancel);
         self.tr_pending.insert(req_id, key.clone());
-        self.focus_trans_key = Some(key);
-        self.right_tab = RightTab::Translate;
-        self.show_right = true;
-        self.settings.show_right_panel = true;
+        self.tr_req_fp.insert(req_id, src_fp);
+        if is_auto_prefetch {
+            self.tr_auto_prefetch.insert(req_id, key.page);
+        } else {
+            self.focus_trans_key = Some(key);
+            self.right_tab = RightTab::Translate;
+            self.show_right = true;
+            self.settings.show_right_panel = true;
+        }
         true
     }
 
@@ -104,7 +113,7 @@ impl ReaderApp {
         self.save_settings_now();
 
         let first_key = self.current_page_compare_rows().into_iter().next().map(|(k, _, _, _)| k);
-        self.enqueue_parallel_page_quiet();
+        self.enqueue_parallel_page_now();
         self.last_parallel_page = Some(self.page_index);
         if let Some(fk) = first_key {
             if self.focus_trans_key.as_ref().map(|k| k.page != self.page_index).unwrap_or(true) {
@@ -121,9 +130,32 @@ impl ReaderApp {
         self.last_parallel_page = None;
     }
 
+    /// 翻页后的自动预取采用 200ms 停稳防抖：连续翻页只译最终停稳的那一页，避免旧页任务堵满单线程队列
     pub(crate) fn enqueue_parallel_page_quiet(&mut self) {
-        let target_lang = self.settings.translate.target_lang.clone();
+        self.tr_prefetch_target_page = self.page_index;
+        self.tr_prefetch_deadline = Some(Instant::now() + Duration::from_millis(200));
+    }
+
+    /// 立即投递本页自动预取（不抢焦点、不强开面板），并取消其他页的未开始自动预取任务
+    pub(crate) fn enqueue_parallel_page_now(&mut self) {
+        self.tr_prefetch_deadline = None;
         let page = self.page_index;
+        let target_lang = self.settings.translate.target_lang.clone();
+
+        // 取消非当前页还在排队的自动预取任务（用户手动点击触发的任务保留不动）
+        let stale: Vec<u64> = self.tr_auto_prefetch.iter()
+            .filter(|(_, p)| **p != page)
+            .map(|(rid, _)| *rid)
+            .collect();
+        for rid in stale {
+            self.tr_auto_prefetch.remove(&rid);
+            if let Some(cancel) = self.tr_cancels.remove(&rid) {
+                cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            self.tr_pending.remove(&rid);
+            self.tr_req_fp.remove(&rid);
+        }
+
         let jobs: Vec<(TransKey, String)> = match &self.current_snap {
             Some(snap) if snap.page_index == page => snap.paras.iter().filter_map(|p| {
                 let text = snap.text.get(p.start..p.end)?.to_string();
@@ -131,8 +163,7 @@ impl ReaderApp {
                     return None;
                 }
                 let key = TransKey { target_lang: target_lang.clone(), page, start: p.start, end: p.end };
-                // 已有结果（成功或失败）或已在队列里的不再自动重复发；失败由用户点「重试」触发
-                if self.tr_results.contains_key(&key) {
+                if self.tr_results.contains_key(&key) || self.tr_staged.contains_key(&key) {
                     return None;
                 }
                 Some((key, text))
@@ -140,7 +171,7 @@ impl ReaderApp {
             _ => Vec::new(),
         };
         for (key, text) in jobs {
-            self.enqueue_translation(key, text, None);
+            self.enqueue_translation_inner(key, text, None, true);
         }
     }
 
@@ -157,8 +188,14 @@ impl ReaderApp {
     pub fn speak_range_once(&mut self, start: usize, end: usize) {
         self.ensure_page_current();
         let Some(snap) = &self.current_snap else { return };
-        let Some(text) = snap.text.get(start..end).map(|t| t.trim().to_string()).filter(|t| !t.is_empty()) else { return };
-        let speaker = self.speaker_at_offset(start);
+        let Some(raw) = snap.text.get(start..end) else { return };
+        let text = raw.trim().to_string();
+        if text.is_empty() { return; }
+        // 修正 trim 带来的起始字节偏移，避免段首换行/空格导致逐词高亮错位
+        let lead_trim = raw.len() - raw.trim_start().len();
+        let gs = start + lead_trim;
+        let ge = gs + text.len();
+        let speaker = self.speaker_at_offset(gs);
         let rc = self.role_configs.iter().find(|r| r.speaker == speaker).cloned()
             .or_else(|| self.role_configs.first().cloned());
         let pitch = rc.as_ref().map(|r| r.pitch).unwrap_or(1.0);
@@ -173,30 +210,78 @@ impl ReaderApp {
             pitch,
             volume: if self.force_silent_tts { 0.0 } else { 1.0 },
             post_delay: 0.05,
-            global_start: start,
-            global_end: end,
+            global_start: gs,
+            global_end: ge,
         };
         self.execute_speak_items(vec![item], Some("朗读选中原文".to_string()), None, false);
+        // 不开启连读翻页，但在当前页上绘制实时逐词与当前句高亮
+        self.inline_page_highlight = true;
+        self.reading_page_index = self.page_index;
     }
 
     pub fn is_translating_key(&self, key: &TransKey) -> bool {
-        self.tr_pending.values().any(|k| k == key)
+        self.tr_pending.values().any(|k| k == key) || self.tr_staged.contains_key(key)
     }
 
     pub fn is_translating_any(&self) -> bool {
-        !self.tr_pending.is_empty()
+        !self.tr_pending.is_empty() || !self.tr_staged.is_empty()
+    }
+
+    /// 右侧面板「当前译文」优先跟随正在朗读的段落 -> 当前选中的行 -> 上次点选的行 -> 本页第一段（不再停留在旧段乱跳）
+    /// 右侧面板「当前译文」查找 key：朗读播放中优先实时跟随当前朗读段落的精确 TransKey（查不到再退回显式焦点）；
+    /// 非朗读时严格尊重用户显式选择的 focus_trans_key（点哪句看哪句，不劫持用户选择）。
+    pub fn effective_focus_trans_key(&self) -> Option<TransKey> {
+        if self.tts_snap.active {
+            if let Some((s, e)) = self.current_active_seg_range() {
+                let k = TransKey {
+                    target_lang: self.settings.translate.target_lang.clone(),
+                    page: self.page_index,
+                    start: s,
+                    end: e,
+                };
+                if self.tr_results.get(&k).map(|p| !p.translated.is_empty()).unwrap_or(false) || self.is_translating_key(&k) {
+                    return Some(k);
+                }
+            }
+            let cs = self.tts_snap.seg_global_range.unwrap_or((0, 0));
+            if let Some(m) = self.trans_speak_map.iter().find(|m| m.global_range.0 < cs.1 && cs.0 < m.global_range.1) {
+                if m.key.page == self.page_index {
+                    return Some(m.key.clone());
+                }
+            }
+        }
+        self.focus_trans_key.clone()
+    }
+
+    /// 原子批量发布译文：用户正在输入或刚点选文字（250ms 内）时当前页暂缓上屏，其他已就绪结果一次性同帧提交；
+    /// 离屏页译文立即入库缓存，翻回去立即可见。
+    pub(crate) fn flush_staged_translations(&mut self) {
+        if self.tr_staged.is_empty() {
+            return;
+        }
+        let hold_current_page = self.text_input_focused
+            || self.selection_changed_at.map(|t| t.elapsed() < Duration::from_millis(250)).unwrap_or(false);
+        let cur_page = self.page_index;
+        let keys: Vec<TransKey> = self.tr_staged.keys()
+            .filter(|k| !(hold_current_page && k.page == cur_page))
+            .cloned()
+            .collect();
+        for k in keys {
+            if let Some(pair) = self.tr_staged.remove(&k) {
+                self.tr_results.insert(k, pair);
+            }
+        }
     }
 
     pub fn focused_translation(&self) -> Option<(&TransKey, &TransPair)> {
-        let k = self.focus_trans_key.as_ref()?;
-        self.tr_results.get(k).map(|p| (k, p))
+        let k = self.effective_focus_trans_key()?;
+        self.tr_results.get_key_value(&k).map(|(rk, p)| (rk, p))
     }
 
     pub fn is_focus_trans_pending(&self) -> bool {
-        self.focus_trans_key.as_ref().map(|k| self.is_translating_key(k)).unwrap_or(false)
+        self.effective_focus_trans_key().map(|k| self.is_translating_key(&k)).unwrap_or(false)
     }
 
-    /// 按当前页段落顺序收集已有的双语对照 (key, source, pair_opt, pending)。
     pub fn current_page_compare_rows(&self) -> Vec<(TransKey, String, Option<TransPair>, bool)> {
         let target_lang = self.settings.translate.target_lang.clone();
         let Some(snap) = &self.current_snap else { return Vec::new() };
@@ -341,7 +426,10 @@ impl ReaderApp {
             }
         }
 
-        if self.tts.is_some() || self.active_tts_is_edge || self.reading_session {
+        if self.inline_page_highlight && !self.tts_snap.active {
+            self.inline_page_highlight = false;
+        }
+        if self.tts.is_some() || self.active_tts_is_edge || self.reading_session || self.trans_tts_session {
             // 演员参数实时改配（防抖后从当前句重读）
             if let Some(due) = self.role_reload_after {
                 if Instant::now() >= due {
@@ -365,6 +453,18 @@ impl ReaderApp {
                     self.last_page_read_finished = true;
                 }
             }
+
+            // 连读译文读完一页：清映射并按 auto_next_page 续读下一页译文
+            if self.trans_tts_session && self.tts_snap.all_finished && self.tts_snap.last_error.is_none() {
+                self.trans_tts_session = false;
+                self.trans_speak_map.clear();
+                let pc = self.page_count();
+                if self.settings.auto_next_page && self.page_index == self.trans_session_page && self.page_index + 1 < pc {
+                    let next_p = self.page_index + 1;
+                    self.go_to_page(next_p, true);
+                    self.start_reading_page_translation();
+                }
+            }
         }
 
         if let Some(dl) = self.sleep_deadline {
@@ -386,6 +486,12 @@ impl ReaderApp {
         for res in received {
             self.tr_pending.remove(&res.req_id);
             self.tr_cancels.remove(&res.req_id);
+            self.tr_auto_prefetch.remove(&res.req_id);
+            let expected_fp = self.tr_req_fp.remove(&res.req_id).unwrap_or_else(|| crate::reading_focus::translation_fingerprint(&res.source));
+            let cur_slice = self.current_snap.as_ref().and_then(|sn| sn.text.get(res.key.start..res.key.end));
+            if !crate::reading_focus::should_accept_translation(res.key.page, self.page_index, cur_slice, &res.source, expected_fp) {
+                continue; // 过期或源文本已变化的结果直接丢弃，绝不覆盖新段
+            }
             let pair = match res.outcome {
                 Ok(o) => TransPair {
                     source: res.source,
@@ -401,7 +507,17 @@ impl ReaderApp {
                     TransPair { source: res.source, translated: String::new(), provider: String::new(), from_cache: false, error: Some(e) }
                 }
             };
-            self.tr_results.insert(res.key, pair);
+            self.tr_staged.insert(res.key, pair);
+        }
+        self.flush_staged_translations();
+        if let Some(deadline) = self.tr_prefetch_deadline {
+            if Instant::now() >= deadline {
+                let target = self.tr_prefetch_target_page;
+                self.tr_prefetch_deadline = None;
+                if self.page_index == target && self.page_compare {
+                    self.enqueue_parallel_page_now();
+                }
+            }
         }
 
         if let Some((_, at)) = &self.toast {

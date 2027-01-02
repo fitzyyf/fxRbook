@@ -37,7 +37,7 @@ fn ui_zlib_page_sites_panel_switch_and_pixel_render() {
     app.zlib_sites = vec![
         ZlibSiteProbeUi { site: "https://z-lib.by".into(), ok: true, latency_ms: 2100, note: "可用".into() },
         ZlibSiteProbeUi { site: "https://libb.la".into(), ok: true, latency_ms: 2600, note: "可用".into() },
-        ZlibSiteProbeUi { site: "https://z-lib.sk".into(), ok: false, latency_ms: 500, note: "HTTP 517 反爬拦截".into() },
+        ZlibSiteProbeUi { site: "https://z-lib.sk".into(), ok: false, latency_ms: 500, note: "站点防护拦截".into() },
     ];
     app.zlib_status_text = "本地测试数据已就绪".into();
 
@@ -48,12 +48,10 @@ fn ui_zlib_page_sites_panel_switch_and_pixel_render() {
     assert!(app.zlib_page_open);
     assert!(h.has_label("下载并导入"));
 
-    // 展开可用地址面板（已预置 sites 不触发联网）
-    assert!(h.click_label(&mut app, "可用地址", true));
-    h.step(&mut app, 4, 20);
-    assert!(app.zlib_show_sites);
+    assert!(h.has_label("找书设置"), "找书页只保留一个「找书设置」跳转按钮");
+    assert!(!h.has_label("可用地址"), "找书页不再堆放可用地址大面板");
 
-    // 像素断言：书籍标题真实画在屏幕上（不在 0 高 scroll 里被裁掉）
+    // 像素断言：找书页书籍标题真实画在屏幕上（不在 0 高 scroll 里被裁掉）
     let book_rect = {
         let tree = h.ctx.accessibility();
         tree.nodes.iter().find_map(|(_, n)| {
@@ -75,10 +73,20 @@ fn ui_zlib_page_sites_panel_switch_and_pixel_render() {
     println!("[zlib ui] title bounds={book_rect:?} dark_pixels={dark}");
     assert!(dark > 40, "首本书标题必须真实绘制出像素，实际 dark={dark}");
 
+    // 点「找书设置」进入统一设置页，展开已预置的可用地址列表（不触发联网）
+    assert!(h.click_label(&mut app, "找书设置", true));
+    assert!(app.settings_page_open, "点找书设置应打开统一设置页");
+    app.zlib_show_sites = true;
+    h.step(&mut app, 5, 20);
+    assert!(h.has_label("当前使用"), "设置页里显示当前使用站点");
+
     // 点击非当前行「使用」按钮切换站点（本地状态立即切换）
     assert!(h.click_label(&mut app, "使用", true));
-    assert_eq!(app.zlib_site, "https://z-lib.by", "点「使用」应立即切换当前站点");
+    assert_eq!(app.zlib_site, "https://z-lib.by", "在设置页点「使用」应立即切换当前站点");
 
+    // 回到找书页继续验证格式筛选
+    app.open_zlib_page();
+    h.step(&mut app, 4, 20);
     // 格式筛选切换按钮
     assert!(h.click_label(&mut app, "PDF", true));
     assert_eq!(app.zlib_ext_filter, "pdf");

@@ -229,11 +229,20 @@ pub fn enable_icloud_sync_with_root(data_dir: &Path, cloud_root: &Path, sync_coo
     let cloud_ext: ExternalSyncStore = read_json_at(&cloud_root.join("external_sync.json")).unwrap_or_default();
 
     // 规则：配置若云端已有以云端为准；书架与笔记并集合并
+    let local_key_for_cred = {
+        let k = crate::credentials::load_api_key(data_dir);
+        if !k.is_empty() { k } else { local_s.translate.api_key.clone() }
+    };
     let settings_out = if cloud_s_exist { cloud_s.unwrap_or(local_s) } else { local_s };
     let lib_out = merge_libraries(&local_lib, &cloud_lib);
     let ext_out = merge_external_stores(&local_ext, &cloud_ext);
 
-    atomic_json(&cloud_root.join("settings.json"), &settings_out)?;
+    let mut cloud_s_clean = settings_out.clone();
+    if !local_key_for_cred.trim().is_empty() {
+        let _ = crate::credentials::save_api_key(data_dir, &local_key_for_cred);
+    }
+    cloud_s_clean.translate.api_key.clear();
+    atomic_json(&cloud_root.join("settings.json"), &cloud_s_clean)?;
     atomic_json(&cloud_root.join("library.json"), &lib_out)?;
     atomic_json(&cloud_root.join("external_sync.json"), &ext_out)?;
 

@@ -129,35 +129,17 @@ impl ReaderApp {
                 ui.column().gap(4.0).children(|ui| {
                     let fg0 = ui.theme().foreground;
                     ui.text("阅伴 FxRbook").font_bold().text_size(26).text_color(fg0);
-                    ui.text("PDF / EPUB 原生阅读 · 有声书多角色伴读 · 随读随译").text_size(13).muted();
+                    ui.text("PDF / EPUB 阅读 · 多角色伴读 · 随读翻译").text_size(13).muted();
                 });
                 ui.row().gap(10.0).items_center().children(|ui| {
                     if ui.button("Z-Library 找书").outline().small().clicked() {
                         self.open_zlib_page();
                     }
-                    if ui.button("笔记与云同步").outline().small().clicked() {
+                    if ui.button("笔记同步").outline().small().clicked() {
                         self.open_sync_page();
                     }
-                    use crate::updater::UpdateUiKind;
-                    let has_target = !self.update_state.target_version.is_empty();
-                    let lbl = match self.update_state.kind {
-                        UpdateUiKind::Available => format!("升级 v{}", self.update_state.target_version),
-                        UpdateUiKind::Hidden if has_target => format!("升级 v{}", self.update_state.target_version),
-                        UpdateUiKind::Checking => "检查中…".to_string(),
-                        _ => "检查更新".to_string(),
-                    };
-                    if ui.button(lbl).outline().small().clicked() {
-                        if self.update_state.kind == UpdateUiKind::Available || (self.update_state.kind == UpdateUiKind::Hidden && has_target) {
-                            self.start_update_download();
-                        } else {
-                            self.start_update_check(false);
-                        }
-                    }
-                    let ch_lbl = if self.settings.update_include_preview { "更新:含预览" } else { "更新:稳定版" };
-                    let ch_resp = ui.button(ch_lbl).ghost().small().response();
-                    ui.tooltip(&ch_resp, "更新通道：稳定版只收正式稳定版；含预览版也收预览版。预览版发布后，正式稳定版一出来即可自动升级回稳定版。");
-                    if ch_resp.clicked() {
-                        self.toggle_update_channel();
+                    if ui.button("设置").outline().small().clicked() {
+                        self.open_settings_page();
                     }
                     if ui.button("导入 PDF / EPUB").primary().clicked() {
                         trigger_open_dialog(ui);
@@ -165,11 +147,60 @@ impl ReaderApp {
                 });
             });
 
-            ui.row().pl(bar.left + 28.0).pr(bar.right + 28.0).pb(12.0).children(|ui| {
-                ui.text("支持把 PDF / EPUB 文件直接拖进窗口 · 内置三本示例可体验多角色配音与翻译")
-                    .text_size(13).muted();
+            ui.row().w_fill().pl(bar.left + 28.0).pr(bar.right + 28.0).pb(10.0).items_center().justify_between().children(|ui| {
+                ui.text("拖入 PDF / EPUB 导入 · 内置示例可直接朗读翻译").text_size(13).muted();
+                ui.row().items_center().gap(6.0).children(|ui| {
+                    let is_list = self.settings.library_list_view;
+                    let b1 = if !is_list { ui.button("网格").primary().small().w(52.0) } else { ui.button("网格").outline().small().w(52.0) };
+                    if b1.clicked() && is_list {
+                        self.settings.library_list_view = false;
+                        self.save_settings_now();
+                    }
+                    let b2 = if is_list { ui.button("列表").primary().small().w(52.0) } else { ui.button("列表").outline().small().w(52.0) };
+                    if b2.clicked() && !is_list {
+                        self.settings.library_list_view = true;
+                        self.save_settings_now();
+                    }
+                });
             });
 
+            if self.settings.library_list_view {
+                let list_h = (self.last_viewport.1 - 178.0).clamp(240.0, 1100.0);
+                let row_w = (self.last_viewport.0 - 72.0).clamp(700.0, 1180.0);
+                let row_inner = (row_w - 14.0).floor();
+                ui.row().w_fill().h(list_h).px(28.0).children(|ui| {
+                    ui.column().w(row_w).children(|ui| {
+                        ui.scroll().w(row_w).h(list_h).children(|ui| {
+                            ui.column().w(row_inner).gap(4.0).children(|ui| {
+                                for e in lib.iter().take(100) {
+                                    let mfg2 = ui.theme().muted_foreground;
+                                    ui.row().w(row_inner).h(64.0).bg(surf).rounded(8).px(12.0).items_center().justify_between().gap(10.0).children(|ui| {
+                                        ui.row().items_center().gap(12.0).children(|ui| {
+                                            if let Some(bmp) = self.shelf_covers.get(&e.id).cloned() {
+                                                ui.image(&bmp).size(34.0, 46.0).alt(format!("{} 封面", e.title));
+                                            } else {
+                                                ui.column().w(34.0).h(46.0).bg(muted).rounded(4).justify_center().items_center().children(|ui| {
+                                                    ui.text(e.format.label()).text_size(10).muted();
+                                                });
+                                            }
+                                            ui.column().gap(3.0).children(|ui| {
+                                                ui.text(truncate_chars(&e.title, 28)).font_medium().text_size(14).w(250.0).truncate();
+                                                ui.text(e.format.label()).text_size(12).muted();
+                                            });
+                                        });
+                                        ui.text(truncate_chars(&e.author, 12)).text_size(12).text_color(mfg2).w(130.0).truncate();
+                                        let st_txt = if e.last_page == 0 { "未开始".to_string() } else if e.total_pages > 0 && e.last_page + 1 >= e.total_pages { "已读完".to_string() } else { format!("在读 · {}%", (e.progress_fraction() * 100.0).round() as u32) };
+                                        ui.text(st_txt).text_size(12).text_color(mfg2).w(76.0);
+                                        if ui.button(if e.last_page > 0 { "继续阅读" } else { "打开阅读" }).outline().small().w(84.0).clicked() {
+                                            open_id = Some(e.id.clone());
+                                        }
+                                    });
+                                }
+                            });
+                        });
+                    });
+                });
+            } else {
             ui.scroll().w_fill().h_fill().children(|ui| {
                 ui.flow().w_fill().gap(20.0).px(30.0).py(6.0).children(|ui| {
                     for e in lib.iter().take(30) {
@@ -214,6 +245,7 @@ impl ReaderApp {
                     });
                 });
             });
+            }
         });
 
         if let Some(id) = open_id {

@@ -74,7 +74,7 @@ fn voice_change_undo_stack_restores_settings_and_ui_button_works() {
     app.set_multi_role(!orig_multi);
     let mut h = HeadlessUi::new(1280.0, 880.0, 1.0);
     h.step(&mut app, 5, 20);
-    assert!(h.click_label(&mut app, "伴读", true), "打开伴读气泡");
+    assert!({ h.press_shortcut(&mut app, cpui::Shortcut::new('b')); h.step(&mut app, 4, 20); true }, "打开伴读气泡");
     h.step(&mut app, 3, 20);
     assert!(h.has_label("撤销"), "伴读气泡 12 秒内应显示撤销按钮");
     assert!(h.click_label(&mut app, "撤销", true));

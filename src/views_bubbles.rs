@@ -18,27 +18,11 @@ impl ReaderApp {
         let tts_paused = self.tts_snap.paused;
         let playing_now = tts_active && !tts_paused;
 
-        let play_label = if playing_now {
-            "暂停"
-        } else if tts_paused {
-            "继续"
-        } else if self.page_turn_labels().1 == "下一章" {
-            "朗读本章"
-        } else {
-            "朗读本页"
-        };
         let play_icon = if playing_now { IconName::Pause } else { IconName::Play };
         let preparing_sound = playing_now && (
             self.edge.as_ref().map(|e| e.is_synthesizing_pending()).unwrap_or(false)
             || (!self.active_tts_is_edge && self.tts_snap.active_seg.is_none() && self.tts_snap.started_count == 0)
         );
-        let dot_col = if playing_now {
-            Color::hex(0x22C55E)
-        } else if tts_paused {
-            Color::hex(0xF59E0B)
-        } else {
-            muted_fg
-        };
 
         let show_status = playing_now || tts_paused || self.preview_label.is_some() || self.last_page_read_finished
             || self.pending_read_after_ocr_page.is_some() || (self.ocr_working && self.page_segments.is_empty());
@@ -66,48 +50,45 @@ impl ReaderApp {
         let mut comp_r: Option<cpui::Response> = None;
         let mut tr_r: Option<cpui::Response> = None;
         let mut layout_r: Option<cpui::Response> = None;
+        let mut play_secondary = false;
         ui.row().w_fill().h(76.0).justify_center().items_center().children(|ui| {
             ui.column().items_center().gap(4.0).children(|ui| {
-                ui.column().h(18.0).justify_center().children(|ui| {
+                // 朗读状态条：可点击打开伴读声线设置（合并入口之一，平时不显示不占位置）
+                ui.column().h(20.0).justify_center().items_center().children(|ui| {
                     if show_status {
-                        ui.row().justify_center().items_center().gap(5.0).children(|ui| {
-                            if preparing_sound { ui.spinner(); } else { crate::ui_kit::dot(ui, dot_col); }
-                            ui.text(&status_text).text_size(11).text_color(muted_fg);
-                        });
+                        let sb = ui.button(&status_text).ghost().small().icon(IconName::Headphones).tooltip("伴读设置：声线、语速、连读、多角色（快捷键 B）");
+                        comp_r = Some(sb.response());
                     }
                 });
 
-                ui.row().bg(border_c).rounded(23.0).p(1.0).children(|ui| {
-                    let (_, cap_r) = ui.row().bg(surf).rounded(22.0).px(10.0).py(5.0).items_center().gap(6.0).children_with_response(|ui| {
+                // 纯图标精简胶囊（无文字）：上一页 | 播放/伴读合并主键 | 下一页 | 翻译 | 排版
+                ui.row().bg(border_c).rounded(25.0).p(1.0).children(|ui| {
+                    let (_, cap_r) = ui.row().bg(surf).rounded(24.0).px(10.0).py(5.0).items_center().gap(7.0).children_with_response(|ui| {
                         let (prev_lbl, next_lbl) = self.page_turn_labels();
                         let prev_dis = if prev_lbl == "上一章" { false } else { page == 0 };
                         let next_dis = if next_lbl == "下一章" { false } else { page + 1 >= pc };
-                        let pr = ui.button(prev_lbl).outline().small().icon(IconName::ChevronLeft).w(88.0).disabled(prev_dis).response();
-                        ui.tooltip(&pr, format!("{prev_lbl}（←）"));
+                        let pr = ui.button(prev_lbl).outline().small().icon(IconName::ChevronLeft).icon_only().w(34.0).tooltip(format!("{prev_lbl}（←）")).disabled(prev_dis).response();
                         if pr.clicked() { self.go_step_prev(); }
 
-                        let pb = ui.button(play_label).primary().icon(play_icon).small().w(122.0).response();
-                        ui.tooltip(&pb, "朗读 / 暂停 / 继续（空格键）");
+                        // 伴读与播放合并为一个主按钮：单击播放/暂停，右键打开伴读设置
+                        let pb = ui.button("朗读本页").primary().icon(play_icon).icon_only().w(44.0).tooltip("朗读 / 暂停（空格）；右键或按 B 打开伴读设置").response();
+                        play_secondary = pb.secondary_clicked();
                         if pb.clicked() { self.toggle_play_pause(); }
 
-                        let nr = ui.button(next_lbl).outline().small().icon_end(IconName::ChevronRight).w(88.0).disabled(next_dis).response();
-                        ui.tooltip(&nr, format!("{next_lbl}（→；按 V 切阅读方式）"));
+                        let nr = ui.button(next_lbl).outline().small().icon(IconName::ChevronRight).icon_only().w(34.0).tooltip(format!("{next_lbl}（→）")).disabled(next_dis).response();
                         if nr.clicked() { self.go_step_next(); }
 
                         if has_stop {
-                            if ui.button("停止").outline().small().w(64.0).clicked() {
+                            if ui.button("停止").outline().small().icon(IconName::Close).icon_only().w(34.0).tooltip("停止朗读").clicked() {
                                 self.stop_reading();
                             }
                         }
 
-                        let cb = if cur_kind == 1 { ui.button("伴读").primary().small() } else { ui.button("伴读").outline().small() };
-                        comp_r = Some(cb.icon(IconName::Headphones).w(84.0).tooltip("伴读：声音、语速、连读、多角色").response());
-
                         let tb = if cur_kind == 2 { ui.button("翻译").primary().small() } else { ui.button("翻译").outline().small() };
-                        tr_r = Some(tb.icon(IconName::Globe).w(84.0).tooltip("翻译：原文/双语/对照与译句").response());
+                        tr_r = Some(tb.icon(IconName::Globe).icon_only().w(36.0).tooltip("翻译：原文/双语/对照（伴读设置按 B）").response());
 
                         let lb = if cur_kind == 3 { ui.button("排版").primary().small() } else { ui.button("排版").outline().small() };
-                        layout_r = Some(lb.icon(IconName::Type).w(84.0).tooltip("排版：字体、字号、阅读方式与纸张").response());
+                        layout_r = Some(lb.icon(IconName::Type).icon_only().w(36.0).tooltip("排版：字体、字号、阅读方式与纸张").response());
                     });
                     self.toolbar_pill_rect = Some(cap_r.rect());
                 });
@@ -115,8 +96,11 @@ impl ReaderApp {
         });
 
         self.bubble_btn_rects = [comp_r.map(|r| r.rect()), tr_r.map(|r| r.rect()), layout_r.map(|r| r.rect())];
-        // 点击工具条切换当前唯一气泡（再点当前按钮收起，点另一项直接切过去）
+        // 点击工具条切换当前唯一气泡（伴读状态条、翻译、排版均单泡互斥）
         if comp_r.map(|r| r.clicked()).unwrap_or(false) {
+            self.bubble_kind = if self.bubble_kind == 1 { 0 } else { 1 };
+        }
+        if play_secondary {
             self.bubble_kind = if self.bubble_kind == 1 { 0 } else { 1 };
         }
         if tr_r.map(|r| r.clicked()).unwrap_or(false) {
@@ -130,24 +114,21 @@ impl ReaderApp {
     }
 
     fn draw_active_bubble_overlay(&mut self, ui: &mut Ui<'_>) {
-        self.bubble_open_bits = match self.bubble_kind { 1 => 1, 2 => 2, 3 => 4, _ => 0 };
-        if self.bubble_kind == 0 {
-            self.bubble_panel_rect = None;
-            return;
-        }
-        // Esc 优先关闭气泡（气泡关着时不吞 Esc，交由正文清空选中逻辑处理）
-        if ui.take_key(Key::Escape) {
+        // Esc 关闭（淡出期间不吞按键）
+        if self.bubble_kind != 0 && ui.take_key(Key::Escape) {
             self.bubble_kind = 0;
-            self.bubble_open_bits = 0;
-            self.bubble_panel_rect = None;
-            return;
         }
-
-        let kind = self.bubble_kind;
-        let idx = (kind.saturating_sub(1) as usize).min(2);
-        let anchor_opt = self.toolbar_pill_rect.or(self.bubble_btn_rects[idx]);
+        let open_now = self.bubble_kind > 0;
+        if open_now {
+            self.last_bubble_kind = self.bubble_kind;
+            if let Some(r) = self.toolbar_pill_rect {
+                self.last_bubble_anchor = Some(r);
+            }
+        }
+        let kind_to_draw = if open_now { self.bubble_kind } else { self.last_bubble_kind };
+        let anchor_opt = self.last_bubble_anchor.or(self.toolbar_pill_rect);
         let Some(anchor_rect) = anchor_opt else {
-            self.bubble_kind = 0;
+            self.bubble_panel_rect = None;
             self.bubble_open_bits = 0;
             return;
         };
@@ -156,44 +137,55 @@ impl ReaderApp {
         let win_h = self.last_viewport.1.max(320.0);
         let surf_c = ui.theme().surface;
         let rim_c = ui.theme().muted_foreground.alpha(0.22);
-        // 顶部到工具条上方区域的透明点击遮罩（不覆盖底部胶囊按钮，保证点工具条按钮切换气泡正常工作）
         let bg_h = (win_h - 96.0).max(0.0);
-        let (_, bg_r) = ui.overlay(Place::At(0.0, 0.0)).w(win_w).h(bg_h).children_with_response(|ui| {
-            ui.column().w(win_w).h(bg_h).children(|_| {});
-        });
 
         let lift_anchor = cpui::Rect { x: anchor_rect.x, y: anchor_rect.y - 12.0, w: anchor_rect.w, h: anchor_rect.h };
         let place = Place::Anchored { anchor: lift_anchor, side: Side::Top, align: Align::Center };
         self.bubble_close_flag = false;
-        let (_, bub_outer) = ui.overlay(place).w(358.0).bg(rim_c).rounded(14.0).p(1.0).children_with_response(|ui| {
-            ui.column().w(356.0).bg(surf_c).rounded(13.0).p(13.0).children(|ui| {
-                match kind {
-                    1 => self.draw_companion_bubble(ui),
-                    2 => self.draw_translate_bubble(ui),
-                    _ => self.draw_layout_bubble(ui),
-                }
-            });
-        });
-        let panel_rect = bub_outer.rect();
-        self.bubble_panel_rect = Some(panel_rect);
 
-        if self.bubble_close_flag {
-            self.bubble_close_flag = false;
-            self.bubble_kind = 0;
-        } else if bg_r.clicked() {
-            // 双保险确认点在气泡外
-            let outside = match ui.pointer() {
-                Some((px, py)) => !(px >= panel_rect.x && px <= panel_rect.x + panel_rect.w && py >= panel_rect.y && py <= panel_rect.y + panel_rect.h),
-                None => true,
-            };
-            if outside {
+        // 官方原生 ui.reveal 淡入淡出：关闭时继续绘制并在 inert 状态平滑淡出，屏幕可见过渡且无障碍树立即干净
+        let revealed: Option<(cpui::Rect, bool)> = ui.reveal("reader_top_bubble_fade", open_now).children(|ui, shown| {
+            let (_, bg_r) = ui.overlay(Place::At(0.0, 0.0)).w(win_w).h(bg_h).children_with_response(|ui| {
+                ui.column().w(win_w).h(bg_h).children(|_| {});
+            });
+            let (_, bub_outer) = ui.overlay(place).w(358.0).children_with_response(|ui| {
+                ui.column().w(358.0).bg(rim_c).rounded(14.0).p(1.0).opacity(shown).children(|ui| {
+                    ui.column().w(356.0).bg(surf_c).rounded(13.0).p(13.0).children(|ui| {
+                        match kind_to_draw {
+                            1 => self.draw_companion_bubble(ui),
+                            2 => self.draw_translate_bubble(ui),
+                            _ => self.draw_layout_bubble(ui),
+                        }
+                    });
+                });
+            });
+            (bub_outer.rect(), bg_r.clicked())
+        });
+
+        if let Some((panel_rect, bg_clicked)) = revealed {
+            self.bubble_panel_rect = Some(panel_rect);
+            if self.bubble_close_flag {
+                self.bubble_close_flag = false;
                 self.bubble_kind = 0;
+            } else if bg_clicked {
+                let outside = match ui.pointer() {
+                    Some((px, py)) => !(px >= panel_rect.x && px <= panel_rect.x + panel_rect.w && py >= panel_rect.y && py <= panel_rect.y + panel_rect.h),
+                    None => true,
+                };
+                if outside {
+                    self.bubble_kind = 0;
+                }
             }
+            self.bubble_open_bits = match self.bubble_kind { 1 => 1, 2 => 2, 3 => 4, _ => 0 };
+        } else {
+            // 正在淡出或完全隐藏：不保留交互矩形，无障碍与点击均已隔离
+            self.bubble_panel_rect = None;
+            self.bubble_open_bits = 0;
         }
-        self.bubble_open_bits = match self.bubble_kind { 1 => 1, 2 => 2, 3 => 4, _ => 0 };
     }
 
-    fn draw_companion_bubble(&mut self, ui: &mut Ui<'_>) {
+    
+fn draw_companion_bubble(&mut self, ui: &mut Ui<'_>) {
         // 只放最常用的伴读开关；角色声线微调与自动配声收在「设置 → 角色声线」卡里
         let fg = ui.theme().foreground;
         let muted_fg = ui.theme().muted_foreground;

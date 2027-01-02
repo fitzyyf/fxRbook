@@ -123,6 +123,7 @@ impl ReaderApp {
         let mut open_id: Option<String> = None;
         let mut remove_id: Option<String> = None;
         let mut trash_id: Option<String> = None;
+        let mut delete_prompt_for: Option<String> = None;
         let mut undo_remove_now = false;
         // 按规范路径去重显示（防止旧库同一路径多卡片重复）
         let mut seen_paths = std::collections::HashSet::new();
@@ -185,45 +186,61 @@ impl ReaderApp {
 
             if self.settings.library_list_view {
                 let list_h = (self.last_viewport.1 - 190.0).clamp(240.0, 1100.0);
-                let row_w = (self.last_viewport.0 - 72.0).clamp(700.0, 1180.0);
-                let row_inner = (row_w - 14.0).floor();
-                ui.row().w_fill().h(list_h).px(28.0).children(|ui| {
-                    ui.column().w(row_w).children(|ui| {
-                        ui.scroll().w(row_w).h(list_h).children(|ui| {
+                // 与上方工具栏左右完全对齐（右缘直达「网格/列表」切换按钮正下方，不再缩进留出空黑洞）
+                let outer_w = (self.last_viewport.0 - (bar.left + bar.right) - 56.0).max(640.0);
+                let row_inner = (outer_w - 12.0).floor();
+                let avail = (row_inner - 24.0).floor();
+                let btns_w = 124.0; // 58 + 8 + 58 两个等宽小按钮
+                let prog_w = 100.0;
+                let author_w = (avail * 0.25).clamp(120.0, 240.0).floor();
+                let title_w = (avail - btns_w - prog_w - author_w).max(200.0);
+                ui.row().w_fill().h(list_h).pl(bar.left + 28.0).pr(bar.right + 28.0).children(|ui| {
+                    ui.column().w(outer_w).children(|ui| {
+                        ui.scroll().w(row_inner).h(list_h).children(|ui| {
                             ui.column().w(row_inner).gap(6.0).children(|ui| {
                                 for e in lib.iter().take(100) {
                                     let mfg2 = ui.theme().muted_foreground;
                                     let mut ctx_act: u8 = 0;
-                                    let (_, row_r) = ui.row().w(row_inner).h(64.0).bg(surf).rounded(8).px(12.0).items_center().justify_between().gap(10.0).children_with_response(|ui| {
-                                        ui.row().items_center().gap(12.0).children(|ui| {
-                                            if let Some(bmp) = self.shelf_covers.get(&e.id).cloned() {
-                                                ui.image(&bmp).size(34.0, 46.0).alt(format!("{} 封面", e.title));
-                                            } else {
-                                                ui.column().w(34.0).h(46.0).bg(muted).rounded(4).justify_center().items_center().children(|ui| {
-                                                    ui.text(e.format.label()).text_size(10).muted();
-                                                });
-                                            }
-                                            ui.column().gap(3.0).children(|ui| {
-                                                ui.text(truncate_chars(&e.title, 28)).font_medium().text_size(14).w(250.0).truncate();
-                                                ui.text(e.format.label()).text_size(12).muted();
+                                    let (_, row_r) = ui.row().w(row_inner).h(66.0).bg(surf).rounded(8).px(12.0).items_center().gap(0.0).children_with_response(|ui| {
+                                        // 列 1：封面缩略图 + 书名 / 格式（固定宽）
+                                        ui.row().w(title_w).items_center().gap(10.0).children(|ui| {
+                                            ui.column().w(32.0).h(44.0).justify_center().items_center().children(|ui| {
+                                                if let Some(bmp) = self.shelf_covers.get(&e.id).cloned() {
+                                                    ui.image(&bmp).size(30.0, 42.0).alt(format!("{} 封面", e.title));
+                                                } else {
+                                                    ui.column().w(30.0).h(42.0).bg(muted).rounded(4).justify_center().items_center().children(|ui| {
+                                                        ui.text(e.format.label()).text_size(9).muted();
+                                                    });
+                                                }
+                                            });
+                                            ui.column().w(title_w - 42.0).gap(3.0).children(|ui| {
+                                                ui.text(&e.title).font_medium().text_size(14).w(title_w - 42.0).truncate();
+                                                ui.text(e.format.label()).text_size(11).muted();
                                             });
                                         });
-                                        ui.text(truncate_chars(&e.author, 12)).text_size(12).text_color(mfg2).w(120.0).truncate();
+                                        // 列 2：作者（固定宽左对齐）
+                                        ui.column().w(author_w).children(|ui| {
+                                            ui.text(if e.author.trim().is_empty() { "—" } else { e.author.as_str() }).text_size(12).text_color(mfg2).w(author_w - 12.0).truncate();
+                                        });
+                                        // 列 3：进度（固定宽左对齐）
                                         let st_txt = if e.last_page == 0 { "未开始".to_string() } else if e.total_pages > 0 && e.last_page + 1 >= e.total_pages { "已读完".to_string() } else { format!("在读 · {}%", (e.progress_fraction() * 100.0).round() as u32) };
-                                        ui.text(st_txt).text_size(12).text_color(mfg2).w(86.0);
-                                        ui.row().items_center().gap(6.0).children(|ui| {
-                                            if ui.button(if e.last_page > 0 { "继续阅读" } else { "阅读" }).outline().small().w(84.0).clicked() {
+                                        ui.column().w(prog_w).children(|ui| {
+                                            ui.text(st_txt).text_size(12).text_color(mfg2).w(prog_w - 8.0);
+                                        });
+                                        // 列 4：固定等宽双按钮（阅读 / 删除 均 58pt 宽）
+                                        ui.row().w(btns_w).items_center().justify_end().gap(8.0).children(|ui| {
+                                            if ui.button("阅读").outline().small().w(58.0).clicked() {
                                                 open_id = Some(e.id.clone());
                                             }
-                                            if ui.button("移除").outline().small().w(60.0).clicked() {
-                                                remove_id = Some(e.id.clone());
+                                            if ui.button("删除").outline().small().w(58.0).clicked() {
+                                                delete_prompt_for = Some(e.id.clone());
                                             }
                                         });
                                     });
                                     ui.context_menu(&row_r).children(|ui| {
                                         if ui.menu_item("打开阅读").clicked() { ctx_act = 1; }
-                                        if ui.menu_item("从书架移除（保留原文件）").clicked() { ctx_act = 2; }
-                                        if ui.menu_item("移到废纸篓").danger().clicked() { ctx_act = 3; }
+                                        if ui.menu_item("仅从书架移除（保留原文件）").clicked() { ctx_act = 2; }
+                                        if ui.menu_item("移到废纸篓（含原文件）").danger().clicked() { ctx_act = 3; }
                                     });
                                     if ctx_act == 1 { open_id = Some(e.id.clone()); }
                                     if ctx_act == 2 { remove_id = Some(e.id.clone()); }
@@ -241,7 +258,6 @@ impl ReaderApp {
                             let cover = self.shelf_covers.get(&e.id).cloned();
                             let mut ctx_act: u8 = 0;
                             let (_, card_r) = ui.column().w(196.0).bg(surf).rounded(12.0).p(12.0).gap(6.0).children_with_response(|ui| {
-                                // 大封面（点击封面直接阅读，像 Torto 书架一样干净）
                                 let cov_open = ui.column().w(172.0).h(226.0).justify_center().items_center().children_with_response(|ui| {
                                     if let Some(bmp) = cover {
                                         ui.image(&bmp).size(168.0, 222.0).alt(format!("{} 封面", e.title));
@@ -269,22 +285,21 @@ impl ReaderApp {
                                     if ui.button("阅读").outline().small().w(82.0).clicked() {
                                         open_id = Some(e.id.clone());
                                     }
-                                    if ui.button("移除").outline().small().w(82.0).clicked() {
-                                        remove_id = Some(e.id.clone());
+                                    if ui.button("删除").outline().small().w(82.0).clicked() {
+                                        delete_prompt_for = Some(e.id.clone());
                                     }
                                 });
                             });
                             ui.context_menu(&card_r).children(|ui| {
                                 if ui.menu_item("打开阅读").clicked() { ctx_act = 1; }
-                                if ui.menu_item("从书架移除（保留原文件）").clicked() { ctx_act = 2; }
-                                if ui.menu_item("移到废纸篓").danger().clicked() { ctx_act = 3; }
+                                if ui.menu_item("仅从书架移除（保留原文件）").clicked() { ctx_act = 2; }
+                                if ui.menu_item("移到废纸篓（含原文件）").danger().clicked() { ctx_act = 3; }
                             });
                             if ctx_act == 1 { open_id = Some(e.id.clone()); }
                             if ctx_act == 2 { remove_id = Some(e.id.clone()); }
                             if ctx_act == 3 { trash_id = Some(e.id.clone()); }
                         }
 
-                        // 末尾「添加新书」简洁卡片
                         ui.column().w(196.0).h(350.0).bg(surf).rounded(12.0).p(12.0).gap(10.0).justify_center().items_center().children(|ui| {
                             ui.text("添加新书").font_medium().text_size(14).text_color(mfg2_shelf).w(160.0);
                             if ui.button("选择文件…").primary().small().w(160.0).clicked() {
@@ -308,11 +323,72 @@ impl ReaderApp {
                 self.toast(&e);
             }
         }
+        if let Some(pid) = delete_prompt_for {
+            self.delete_prompt_entry_id = Some(pid);
+        }
+        self.draw_delete_confirm_dialog(ui);
 
         if let Some(id) = open_id {
             self.open_library_entry(&id);
         }
         // 让进度/封面异步状态平滑刷新
         ui.request_repaint_after(Duration::from_millis(500));
+    }
+
+    fn draw_delete_confirm_dialog(&mut self, ui: &mut Ui<'_>) {
+        let Some(entry_id) = self.delete_prompt_entry_id.clone() else { return };
+        let title = self.library.iter().find(|e| e.id == entry_id).map(|e| e.title.clone()).unwrap_or_else(|| "这本书".to_string());
+        let win_w = self.last_viewport.0.max(480.0);
+        let win_h = self.last_viewport.1.max(420.0);
+        let card_bg = self.settings.paper_theme.card_bg();
+        let fg = ui.theme().foreground;
+        let muted_fg = ui.theme().muted_foreground;
+
+        let mut cancel = false;
+        let mut do_trash = false;
+        let mut do_shelf_only = false;
+
+        let (_, bg_r) = ui.overlay(cpui::Place::At(0.0, 0.0)).w(win_w).h(win_h).children_with_response(|ui| {
+            ui.column().w(win_w).h(win_h).children(|_| {});
+        });
+        let px_x = ((win_w - 360.0) / 2.0).max(16.0);
+        let px_y = ((win_h - 230.0) / 2.0).max(40.0);
+        ui.overlay(cpui::Place::At(px_x, px_y)).w(360.0).children(|ui| {
+            ui.column().w(360.0).bg(card_bg).rounded(14.0).p(16.0).gap(12.0).children(|ui| {
+                ui.text(format!("删除《{}》", crate::ui_kit::truncate_chars(&title, 16))).font_medium().text_size(15).text_color(fg);
+                ui.text("原文件要一起删除，就选「移入废纸篓」（系统回收站可还原）；只想整理书架就选「仅从书架移除」。").text_size(12).text_color(muted_fg).w(328.0);
+                ui.row().w(328.0).items_center().gap(8.0).children(|ui| {
+                    if ui.button("移入废纸篓").danger().small().w(130.0).clicked() {
+                        do_trash = true;
+                    }
+                    if ui.button("仅从书架移除").outline().small().w(130.0).clicked() {
+                        do_shelf_only = true;
+                    }
+                    if ui.button("取消").ghost().small().w(56.0).clicked() {
+                        cancel = true;
+                    }
+                });
+                ui.text("废纸篓删除不硬清除磁盘数据，随时可在 macOS 废纸篓中还原").text_size(11).text_color(muted_fg);
+            });
+        });
+        let outside_card = if bg_r.clicked() {
+            match ui.pointer() {
+                Some((mx, my)) => !(mx >= px_x && mx <= px_x + 360.0 && my >= px_y && my <= px_y + 230.0),
+                None => true,
+            }
+        } else { false };
+        if ui.take_key(cpui::Key::Escape) || cancel || outside_card {
+            self.delete_prompt_entry_id = None;
+            return;
+        }
+        if do_shelf_only {
+            self.delete_prompt_entry_id = None;
+            self.remove_book_from_shelf(&entry_id);
+        } else if do_trash {
+            self.delete_prompt_entry_id = None;
+            if let Err(e) = self.move_book_to_trash_and_remove(&entry_id) {
+                self.toast(&e);
+            }
+        }
     }
 }

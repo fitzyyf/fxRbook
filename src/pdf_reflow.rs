@@ -1,6 +1,6 @@
 //! PDF 本地文本重排（PDF reflow）纯算法：把 PDF 按物理硬换行切出的碎行合并成自然段。
-//! 技术参考思想（自研实现）：Torto reflow 的「语义续接障碍 + 连字符边界」与经典版面重排（行末短行判段尾、页码/列表/标题作硬障碍）。
-//! 输出保持原文字节区间 [start, end) 不改原文，渲染时把软换行显示为空格、行末断词 `-\n` 去除。
+//! 技术参考思想（自研实现）：Torto reflow 的「语义续接障碍 + 连字符边界」与经典版面重排（行末短行判段尾、页码/列表/标题/首行缩进作硬障碍）。
+//! 输出保持原文字节区间 [start, end) 不改原文，渲染时中文软换行直接续接不插空格、英文单词间换行转 1 个空格并清除汉字间噪声空格。
 
 fn ends_sentence_terminal(s: &str) -> bool {
     let t = s.trim_end_matches(['"', '\'', '”', '’', '）', ')', '】', ']', '」', '』'].as_ref()).trim_end();
@@ -12,18 +12,16 @@ fn is_list_or_marker_line(t: &str) -> bool {
     if s.starts_with("- ") || s.starts_with("• ") || s.starts_with("* ") || s.starts_with("· ") || s.starts_with("— ") {
         return true;
     }
-    // 数字编号列表/小节号：如 "1. "、"3.2 "、"(1)"、"（1）"、"① "
     let bytes = s.as_bytes();
     if bytes.first().map(|b| b.is_ascii_digit()).unwrap_or(false) {
         let digits = s.chars().take_while(|c| c.is_ascii_digit()).count();
         let after = &s[s.char_indices().nth(digits).map(|(i, _)| i).unwrap_or(s.len())..];
-        if after.starts_with(". ") || after.starts_with(") ") || after.starts_with("、") || after.starts_with(")　") {
+        if after.starts_with(". ") || after.starts_with(") ") || after.starts_with("）") || after.starts_with("、") || after.starts_with(")　") {
             return true;
         }
-        // 形如 3.2 Title 的小节标题（数字后含点号接空格且整行较短）
         if after.starts_with('.') && s.len() <= 48 && !s.ends_with('.') {
             let rest = after.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.').trim();
-            if rest.starts_with(' ') == false && !rest.is_empty() {
+            if !rest.starts_with(' ') && !rest.is_empty() {
                 return true;
             }
         }
@@ -47,7 +45,6 @@ fn is_short_heading_like(t: &str, med_units: usize) -> bool {
     if n > 84 || ends_sentence_terminal(t) {
         return false;
     }
-    // "Chapter 3 ..."、"1. Introduction"、"3.1 Architecture" 或较短且居中特征的中文标题
     let lower = t.to_lowercase();
     if lower.starts_with("chapter ") || lower.starts_with("part ") {
         return true;
@@ -60,9 +57,7 @@ fn is_short_heading_like(t: &str, med_units: usize) -> bool {
     n < (med_units as f32 * 0.36) as usize && (t.starts_with("第") || !t.chars().any(|c| c == '，' || c == ' '))
 }
 
-/// 判断上一行（非空 trimmed）与下一行（非空 trimmed）是否属于同一段落应续接。
-/// `prev_char_len` 为上一行字符数，`med_chars` 为当前页正文中位满行字符数（估算行宽基准）。
-/// 视觉宽度单位：汉字/全角算 2，ASCII/半角算 1（中英混排统一尺度，避免按字符数把 40 字母英文当成满行）
+/// 视觉宽度单位：汉字/全角算 2，ASCII/半角算 1（中英混排统一尺度）
 pub fn visual_units(s: &str) -> usize {
     s.chars().map(|c| if ('\u{2E80}'..='\u{9FFF}').contains(&c) || ('\u{3000}'..='\u{FFEF}').contains(&c) { 2 } else { 1 }).sum()
 }
@@ -77,39 +72,37 @@ pub fn should_join_pdf_lines(prev: &str, next: &str, prev_line_units: usize, med
     if is_pure_page_number(p) || is_pure_page_number(n) {
         return false;
     }
+    // 段落首行缩进（全角空格或 4 个以上半角空格）是明确的新自然段起点，不能 trim 掉后糊成一坨
+    if next.starts_with('\u{3000}') || next.starts_with("    ") {
+        return false;
+    }
     if is_list_or_marker_line(n) || is_short_heading_like(n, med_line_units) {
         return false;
     }
     if is_list_or_marker_line(p) && p.chars().count() < 20 {
         return false;
     }
-    // 英文断词连字符强续接
     if p.ends_with('-') && n.chars().next().map(|c| c.is_ascii_lowercase()).unwrap_or(false) {
         return true;
     }
-    // 短行判段尾：上一物理行明显短于页面中位满行（<72%），且不以连接性标点结尾 -> 段落结束
     let short_ratio = (med_line_units as f32 * 0.72) as usize;
     let is_short_line = prev_line_units < short_ratio.max(16);
     if is_short_line && !p.ends_with(['，', ',', '、', '：', ':', '（', '(']) {
         return false;
     }
-    // 英文以句末句号收尾且不足整行宽 -> 句后新段
     if p.ends_with('.') && n.chars().next().map(|c| c.is_ascii_uppercase()).unwrap_or(false) && prev_line_units < (med_line_units as f32 * 0.88) as usize {
         return false;
     }
     true
 }
 
-/// 把当前页「保留显示的非空行」序列（已排除广告行）合并为自然段字节区间。
-/// 注意：仅对连续保留下来的相邻行做续接；任何被外部跳过的行已由调用方拆分为独立批次传入本函数，
-/// 因此输出的每个 (start, end) 区间内部绝不包含被过滤掉的广告行字节。
+/// 把当前页「保留显示的非空行」序列合并为自然段字节区间，绝不包含被过滤掉的广告行字节。
 pub fn merge_pdf_line_spans(lines: &[(usize, usize, String)]) -> Vec<(usize, usize)> {
     if lines.is_empty() {
         return Vec::new();
     }
     let mut lens: Vec<usize> = lines.iter().map(|(_, _, s)| visual_units(s)).filter(|n| *n >= 8).collect();
     lens.sort_unstable();
-    // P75 高分位作为正文满行基准：页内即使超过一半短行（段尾/名单/标题），满行宽基准也不会被拉低
     let med_units = if lens.is_empty() { 72 } else { lens[lens.len() * 3 / 4].clamp(32, 220) };
 
     let mut out: Vec<(usize, usize)> = Vec::new();
@@ -127,7 +120,6 @@ pub fn merge_pdf_line_spans(lines: &[(usize, usize, String)]) -> Vec<(usize, usi
             cur_start = s;
             cur_end = e;
         }
-        // 下一轮的“上一行”必须是紧邻的这一个物理行（绝不能累加成整段长度！）
         prev_line_units = visual_units(txt);
         prev_text = txt.clone();
     }
@@ -135,23 +127,58 @@ pub fn merge_pdf_line_spans(lines: &[(usize, usize, String)]) -> Vec<(usize, usi
     out
 }
 
-/// 渲染合并段时把软换行转成自然空格并清理多余空格；行末连字符保守保留 `-` 只去换行（防把复合词拼成错词）
+/// 渲染合并段时：中文相邻换行直接续接不插空格、清除汉字间单空格噪声；纯英文单词间换行转 1 个空格、行末断词去连字符。
 pub fn normalize_soft_wrap_display(raw: &str) -> String {
-    let no_hyphen = raw.replace("-\n", "-").replace("- \n", "-");
+    fn is_cjk_char(c: char) -> bool {
+        ('\u{2E80}'..='\u{9FFF}').contains(&c) || ('\u{3000}'..='\u{FFEF}').contains(&c)
+            || matches!(c, '“' | '”' | '‘' | '’' | '…' | '—')
+    }
+    let no_hyphen = raw.replace("-\n", "-").replace("-\r\n", "-").replace("- \n", "-");
+    let chars: Vec<char> = no_hyphen.chars().collect();
     let mut out = String::with_capacity(no_hyphen.len());
-    for ch in no_hyphen.chars() {
-        if ch == '\n' || ch == '\r' {
-            out.push(' ');
-        } else if ch == ' ' {
+    let mut i = 0usize;
+    while i < chars.len() {
+        let ch = chars[i];
+        if ch == '\r' {
+            i += 1;
+            continue;
+        }
+        if ch == '\n' {
+            let mut j = i + 1;
+            while j < chars.len() && matches!(chars[j], ' ' | '\t' | '\r' | '\n') {
+                j += 1;
+            }
+            let prev_nonspace = out.chars().rev().find(|c| *c != ' ');
+            let next_nonspace = chars.get(j).copied();
+            let cjk_join = prev_nonspace.map(is_cjk_char).unwrap_or(false) || next_nonspace.map(is_cjk_char).unwrap_or(false);
+            if !cjk_join && !out.ends_with(' ') {
+                out.push(' ');
+            }
+            i = j;
+            continue;
+        }
+        if ch == ' ' {
             if !out.ends_with(' ') {
                 out.push(' ');
             }
         } else {
             out.push(ch);
         }
+        i += 1;
     }
-    // 不整体 trim：每个 run 的前导/尾随单空格用于把相邻句子自然隔开（句间空格不能被吞掉）
-    out
+    let oc: Vec<char> = out.chars().collect();
+    let mut cleaned = String::with_capacity(out.len());
+    for k in 0..oc.len() {
+        if oc[k] == ' ' {
+            let prev_c = cleaned.chars().rev().next();
+            let next_c = oc[k + 1..].iter().find(|c| **c != ' ').copied();
+            if prev_c.map(is_cjk_char).unwrap_or(false) && next_c.map(is_cjk_char).unwrap_or(false) {
+                continue;
+            }
+        }
+        cleaned.push(oc[k]);
+    }
+    cleaned
 }
 
 #[cfg(test)]
@@ -160,11 +187,11 @@ mod pdf_reflow_tests {
 
     #[test]
     fn chinese_wrapped_lines_merge_and_paragraph_end_stops() {
-        let l1 = "傍晚六点海雾像一层浸了水的棉纱把青屿岛裹得严实，远处灯塔光束穿透雾气。".to_string(); // 约 34 字
-        let l2 = "林晚踩着湿滑的石阶往灯塔走手里的伞被风吹得东倒西歪几乎撑不住身子往前挪".to_string(); // 约 35 字满行续接
-        let l3 = "她终于停了下来。".to_string(); // 8 字短行段尾
-        let l4 = "灯塔底层的铁门虚掩着里面透出一点昏黄的暖光她推开门走了进去楼道里很静".to_string(); // 约 34 字满行
-        let l5 = "屋里有一股淡淡的煤油味墙上的挂钟指向六点十分秒针咔哒作响不停。".to_string(); // 下一段
+        let l1 = "傍晚六点海雾像一层浸了水的棉纱把青屿岛裹得严实，远处灯塔光束穿透雾气。".to_string();
+        let l2 = "林晚踩着湿滑的石阶往灯塔走手里的伞被风吹得东倒西歪几乎撑不住身子往前挪".to_string();
+        let l3 = "她终于停了下来。".to_string();
+        let l4 = "灯塔底层的铁门虚掩着里面透出一点昏黄的暖光她推开门走了进去楼道里很静".to_string();
+        let l5 = "屋里有一股淡淡的煤油味墙上的挂钟指向六点十分秒针咔哒作响不停。".to_string();
         let (n1, n2, n3, n4) = (l1.len(), l2.len(), l3.len(), l4.len());
         let b2 = n1 + 1;
         let b3 = b2 + n2 + 1;
@@ -178,7 +205,7 @@ mod pdf_reflow_tests {
             (b5, b5 + l5.len(), l5),
         ];
         let spans = merge_pdf_line_spans(&lines);
-        assert_eq!(spans.len(), 2, "前 3 物理行（满+满+短收尾）合成第 1 段，后两行为第 2 段，实际 {spans:?}");
+        assert_eq!(spans.len(), 2, "前 3 物理行合成第 1 段，后两行为第 2 段，实际 {spans:?}");
         assert_eq!(spans[0].0, lines[0].0);
         assert_eq!(spans[0].1, lines[2].1);
         assert_eq!(spans[1].1, lines[4].1);
@@ -192,5 +219,24 @@ mod pdf_reflow_tests {
         assert!(!should_join_pdf_lines("Several factors matter here.", "- Another factor is cost", 30, 60), "列表项开头是硬障碍");
         let s = "improve-\nment in speed\nwith high quality";
         assert_eq!(normalize_soft_wrap_display(s), "improve-ment in speed with high quality");
+    }
+
+    #[test]
+    fn chinese_soft_wrap_and_cjk_noise_spaces_removed() {
+        let s = "预期的含\n义? 香农的理论完美体\n现：为了让机\n器“理 解”业务，翻译成代 码。比特与 Token 衔接";
+        let out = normalize_soft_wrap_display(s);
+        assert!(out.contains("含义?"), "跨行汉字不得插空格：{out}");
+        assert!(out.contains("体现："), "跨行标点不得插空格：{out}");
+        assert!(out.contains("机器“理解”"), "机器与理解内噪声空格须清除：{out}");
+        assert!(out.contains("代码。"), "代码内噪声空格须清除：{out}");
+        assert!(out.contains("比特与 Token"), "汉字与英文之间的合理空格保留：{out}");
+        assert_eq!(normalize_soft_wrap_display("information theory\nlevel structure"), "information theory level structure");
+    }
+
+    #[test]
+    fn first_line_indent_and_fullwidth_paren_list_split_paragraphs() {
+        assert!(!should_join_pdf_lines("第一段末尾的话讲完了", "　下一段另起的内容从这里开始", 40, 60));
+        assert!(!should_join_pdf_lines("第一段末尾的话讲完了", "    四个半角空格缩进新段", 40, 60));
+        assert!(!should_join_pdf_lines("2）Level-B（语义问题）：传输的符号能否精确传达预期的含义？", "3）Level-C（效用问题）：接收到的含义能否影响行为", 45, 60));
     }
 }

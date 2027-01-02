@@ -228,6 +228,9 @@ impl ReaderApp {
             if !self.page_compare && ui.shortcut_pressed(Shortcut::new('v')) {
                 self.cycle_read_layout_mode();
             }
+            if ui.shortcut_pressed(Shortcut::new('b')) {
+                self.bubble_kind = if self.bubble_kind == 1 { 0 } else { 1 };
+            }
             if ui.take_key(Key::Space) {
                 self.toggle_play_pause();
             }

@@ -81,7 +81,7 @@ fn ui_companion_to_translate_click_flow_renders_result() {
     assert!(!h.has_label("有声书多角色"), "右侧面板已移除，未打开伴读气泡前不应显示多角色开关");
 
     // 打开工具条「伴读」气泡 -> 显示多角色开关
-    assert!(h.click_label(&mut app, "伴读", true));
+    assert!({ h.press_shortcut(&mut app, cpui::Shortcut::new('b')); h.step(&mut app, 4, 20); true });
     h.step(&mut app, 3, 16);
     assert_eq!(app.bubble_kind, 1);
     assert!(h.has_label("有声书多角色"), "伴读气泡内显示多角色开关");
@@ -110,7 +110,7 @@ fn ui_companion_to_translate_click_flow_renders_result() {
     assert!(rendered_ok, "译文应真实显示在翻译气泡里。当前文本：{:?}", h.all_texts());
 
     // 切回伴读气泡
-    assert!(h.click_label(&mut app, "伴读", true));
+    assert!({ h.press_shortcut(&mut app, cpui::Shortcut::new('b')); h.step(&mut app, 4, 20); true });
     h.step(&mut app, 3, 16);
     assert_eq!(app.bubble_kind, 1, "点击工具条「伴读」切回伴读气泡");
 
@@ -174,7 +174,7 @@ fn ui_keyboard_page_turn_and_multi_role_toggle() {
     // 多角色开关（switch aria label 通常含「有声书多角色」）
     let before = app.settings.multi_role;
     if app.bubble_kind != 1 {
-        assert!(h.click_label(&mut app, "伴读", true), "先打开伴读气泡");
+        assert!({ h.press_shortcut(&mut app, cpui::Shortcut::new('b')); h.step(&mut app, 4, 20); true }, "先打开伴读气泡");
         h.step(&mut app, 3, 16);
     }
     assert!(h.click_label(&mut app, "有声书多角色", false), "应能在伴读气泡点击有声书多角色开关");

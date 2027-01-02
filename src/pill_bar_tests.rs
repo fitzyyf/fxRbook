@@ -62,17 +62,17 @@ fn toolbar_popovers_open_and_switch_via_real_clicks() {
     h.step(&mut app, 5, 20);
 
     // 1) 工具条：翻页朗读 + 伴读/翻译/排版 气泡入口同排且「下一页」只有一处
-    for lbl in ["上一页", "朗读本页", "下一页", "伴读", "翻译", "排版"] {
+    for lbl in ["上一页", "朗读本页", "下一页", "翻译", "排版"] {
         assert!(has_btn(&h, lbl), "工具条应有按钮 {lbl}");
     }
     let y_next = btn_y(&h, "下一页");
-    for lbl in ["上一页", "朗读本页", "伴读", "翻译", "排版"] {
+    for lbl in ["上一页", "朗读本页", "翻译", "排版"] {
         assert!((btn_y(&h, lbl) - y_next).abs() < 12.0, "工具条按钮 {lbl} 应与下一页同排");
     }
     assert_eq!(count_btn(&h, "下一页"), 1, "下一页按钮只有工具条一处");
 
     // 2) 伴读气泡：打开 -> 连读开关切换生效 -> 收起按钮关闭
-    assert!(h.click_label(&mut app, "伴读", true));
+    assert!({ h.press_shortcut(&mut app, cpui::Shortcut::new('b')); h.step(&mut app, 4, 20); true });
     h.step(&mut app, 3, 20);
     assert_ne!(app.bubble_open_bits & 1, 0, "点击工具条伴读应打开伴读气泡");
     assert!(has_btn(&h, "连读"), "伴读气泡内显示连读按钮");
@@ -159,7 +159,7 @@ fn bubbles_are_exclusive_and_close_on_outside_click() {
     let mut h = HeadlessUi::new(1280.0, 860.0, 1.0);
     h.step(&mut app, 5, 20);
 
-    assert!(h.click_label(&mut app, "伴读", true));
+    assert!({ h.press_shortcut(&mut app, cpui::Shortcut::new('b')); h.step(&mut app, 4, 20); true });
     h.step(&mut app, 3, 20);
     assert_eq!(app.bubble_kind, 1);
     assert_eq!(count_btn(&h, "收起"), 1, "只应有一个气泡");
@@ -177,7 +177,7 @@ fn bubbles_are_exclusive_and_close_on_outside_click() {
     assert_eq!(app.bubble_kind, 0, "点击气泡外部应关闭气泡");
 
     // 再打开后点「收起」按钮也关闭
-    assert!(h.click_label(&mut app, "伴读", true));
+    assert!({ h.press_shortcut(&mut app, cpui::Shortcut::new('b')); h.step(&mut app, 4, 20); true });
     h.step(&mut app, 3, 20);
     assert_eq!(app.bubble_kind, 1);
     assert!(h.click_label(&mut app, "收起", true));
@@ -196,7 +196,7 @@ fn right_companion_translate_sidebar_is_removed_and_voices_in_settings() {
     h.step(&mut app, 5, 20);
 
     // 全屏「伴读」按钮只有工具条那一处（没有右栏 segmented Tab 或右侧按钮）
-    assert_eq!(count_btn(&h, "伴读"), 1, "伴读按钮只应出现在底部工具条一处，右侧栏不应再出现伴读");
+    assert_eq!(count_btn(&h, "伴读"), 0, "伴读已合并进播放主按钮，工具条不再单独摆放文字伴读按钮");
     assert_eq!(count_btn(&h, "翻译"), 1, "翻译按钮只应出现在底部工具条一处");
     assert!(!has_btn(&h, "面板"), "顶栏右侧面板开关已移除");
     assert!(!h.has_label("有声书多角色"), "未打开气泡时屏幕上没有伴读开关");

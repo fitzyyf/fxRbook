@@ -1,9 +1,47 @@
-//! 书架书籍删除与恢复（防误删：默认仅移出书架保留原文件，12 秒可撤销；删除墓碑防 iCloud 同步复活）。
+//! 书架书籍删除与恢复（仅从书架移除保留原文件 12 秒可撤销；移入废纸篓走 macOS 原生回收可还原；删除墓碑防 iCloud 复活）。
 
-use std::process::{Command, Stdio};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use crate::state::ReaderApp;
+
+#[cfg(target_os = "macos")]
+mod trash_ffi {
+    pub type FSRefBuf = [u8; 80];
+    #[link(name = "CoreServices", kind = "framework")]
+    unsafe extern "C" {
+        pub fn FSPathMakeRef(path: *const std::ffi::c_char, ref_out: *mut FSRefBuf, is_dir: *mut u8) -> i32;
+        pub fn FSMoveObjectToTrashSync(source: *const FSRefBuf, target: *const FSRefBuf, flags: u32) -> i32;
+    }
+}
+
+/// 将本机磁盘文件移入 macOS 系统废纸篓（同步返回、不弹 Finder 自动化权限框、可在系统废纸篓还原）。
+#[cfg(target_os = "macos")]
+pub fn move_file_to_system_trash(path: &Path) -> Result<(), String> {
+    use std::ffi::CString;
+    let cs = CString::new(path.to_string_lossy().as_bytes()).map_err(|_| "文件路径包含非法字符".to_string())?;
+    unsafe {
+        let mut fref = [0u8; 80];
+        let mut is_dir = 0u8;
+        let s1 = trash_ffi::FSPathMakeRef(cs.as_ptr(), &mut fref, &mut is_dir);
+        if s1 != 0 {
+            return Err(format!("定位原书文件失败（状态码 {s1}）"));
+        }
+        let s2 = trash_ffi::FSMoveObjectToTrashSync(&fref, std::ptr::null(), 0);
+        if s2 != 0 {
+            return Err(format!("移入废纸篓失败（系统状态码 {s2}），文件未被删除"));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn move_file_to_system_trash(path: &Path) -> Result<(), String> {
+    let trash_dir = std::env::var("HOME").map(|h| Path::new(&h).join(".local/share/Trash/files")).unwrap_or_else(|_| Path::new("/tmp").to_path_buf());
+    let _ = std::fs::create_dir_all(&trash_dir);
+    let dst = trash_dir.join(path.file_name().unwrap_or_default());
+    std::fs::rename(path, dst).map_err(|e| format!("移入回收站失败：{e}"))
+}
 
 impl ReaderApp {
     pub fn can_undo_remove_book(&self) -> bool {
@@ -20,38 +58,34 @@ impl ReaderApp {
         self.last_removed_book_entry.as_ref().map(|e| e.title.clone()).unwrap_or_default()
     }
 
-    /// 从书架移除一本书（绝不删除磁盘上的原书文件），记入 iCloud 删除墓碑防止同步复活，12 秒内可撤销。
+    /// 仅从书架移除（绝不删除磁盘原书文件），记录删除墓碑并支持 12 秒撤销。
     pub fn remove_book_from_shelf(&mut self, entry_id: &str) -> bool {
         let Some(pos) = self.library.iter().position(|e| e.id == entry_id) else {
             return false;
         };
         let removed = self.library.remove(pos);
         let title = removed.title.clone();
+        self.finish_removing_entry(entry_id, &removed.path);
+        self.last_removed_book_entry = Some(removed);
+        self.last_removed_book_index = pos;
+        self.last_removed_book_at = Some(Instant::now());
+        self.toast(&format!("已将《{title}》移出书架（原文件保留，可点撤销恢复）"));
+        true
+    }
 
-        // 若正打开这本书，停止朗读并关闭到书架（书架页调用时已回书架）
-        if self.book.as_ref().map(|b| b.path == removed.path || b.title == removed.title && self.book_title_id() == Some(entry_id.to_string())).unwrap_or(false) {
+    fn finish_removing_entry(&mut self, entry_id: &str, path: &Path) {
+        self.library.retain(|e| e.id != entry_id);
+        if self.book.as_ref().map(|b| b.path == path).unwrap_or(false) {
             self.stop_reading();
             self.book = None;
             self.current_snap = None;
         }
-
         let _ = crate::tombstones::record_library_deleted(&self.data_dir, entry_id);
         self.save_library_now();
         self.shelf_covers.remove(entry_id);
-
-        self.last_removed_book_entry = Some(removed);
-        self.last_removed_book_index = pos;
-        self.last_removed_book_at = Some(Instant::now());
-        self.toast(&format!("已从书架移除《{title}》（原文件保留，可点撤销恢复）"));
-        true
     }
 
-    fn book_title_id(&self) -> Option<String> {
-        let p = self.book.as_ref()?.path.clone();
-        self.library.iter().find(|e| e.path == p).map(|e| e.id.clone())
-    }
-
-    /// 撤销最近一次书架移除：恢复条目并清除墓碑。
+    /// 撤销最近一次仅从书架移除：恢复条目并清除墓碑。
     pub fn undo_remove_book(&mut self) -> bool {
         if !self.can_undo_remove_book() {
             self.last_removed_book_entry = None;
@@ -71,63 +105,25 @@ impl ReaderApp {
         true
     }
 
-    /// 将磁盘原书文件移入 macOS 废纸篓（系统回收站可还原），成功后从书架移除并记录墓碑。
+    /// 把磁盘原书文件移入系统废纸篓（可还原），并从书架移除。若原文件不在本机（如另一台 Mac 同步来的路径），仅移出书架并明确提示。
     pub fn move_book_to_trash_and_remove(&mut self, entry_id: &str) -> Result<(), String> {
         let Some(entry) = self.library.iter().find(|e| e.id == entry_id).cloned() else {
             return Err("书架中未找到这本书".to_string());
         };
-        if entry.path.exists() {
-            let escaped = entry.path.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
-            let script = format!("tell application \"Finder\" to delete (POSIX file \"{escaped}\")");
-            run_command_with_timeout("osascript", &["-e", &script], Duration::from_secs(12))?;
+        let file_here = entry.path.exists();
+        if file_here {
+            move_file_to_system_trash(&entry.path)?;
         }
-        if self.book.as_ref().map(|b| b.path == entry.path).unwrap_or(false) {
-            self.stop_reading();
-            self.book = None;
-            self.current_snap = None;
+        self.finish_removing_entry(entry_id, &entry.path);
+        if self.last_removed_book_entry.as_ref().map(|e| e.id.as_str()) == Some(entry.id.as_str()) {
+            self.last_removed_book_entry = None;
+            self.last_removed_book_at = None;
         }
-        self.library.retain(|e| e.id != entry_id);
-        let _ = crate::tombstones::record_library_deleted(&self.data_dir, entry_id);
-        self.save_library_now();
-        self.shelf_covers.remove(entry_id);
-        self.last_removed_book_entry = None;
-        self.last_removed_book_at = None;
-        self.toast(&format!("已将《{}》移入系统废纸篓（可在废纸篓还原）", entry.title));
+        if file_here {
+            self.toast(&format!("《{}》已移入废纸篓（可在系统废纸篓还原）", entry.title));
+        } else {
+            self.toast(&format!("《{}》已移出书架（原文件不在本机，未动其它文件）", entry.title));
+        }
         Ok(())
-    }
-}
-
-/// 带超时的外部子进程执行（超时强杀并回收，绝不裸 wait 卡死）。
-fn run_command_with_timeout(program: &str, args: &[&str], timeout: Duration) -> Result<(), String> {
-    let mut child = Command::new(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("启动系统废纸篓操作失败：{e}"))?;
-    let start = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(st)) => {
-                if st.success() {
-                    return Ok(());
-                }
-                return Err(format!("移入废纸篓失败（系统返回 {}），原文件未删除", st.code().unwrap_or(-1)));
-            }
-            Ok(None) => {
-                if start.elapsed() > timeout {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err("移入废纸篓超时，已中止操作（原文件未删除）".to_string());
-                }
-                std::thread::sleep(Duration::from_millis(80));
-            }
-            Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!("检查废纸篓操作状态失败：{e}"));
-            }
-        }
     }
 }

@@ -251,6 +251,9 @@ pub struct ReaderApp {
     pub last_removed_book_entry: Option<crate::persist::LibraryEntry>,
     pub last_removed_book_index: usize,
     pub last_removed_book_at: Option<std::time::Instant>,
+    pub delete_prompt_entry_id: Option<String>,
+    pub last_bubble_kind: u8,
+    pub last_bubble_anchor: Option<cpui::Rect>,
     pub bubble_close_flag: bool,
     pub bubble_btn_rects: [Option<cpui::Rect>; 3],
     pub bubble_panel_rect: Option<cpui::Rect>,
@@ -438,6 +441,9 @@ impl ReaderApp {
             last_removed_book_entry: None,
             last_removed_book_index: 0,
             last_removed_book_at: None,
+            delete_prompt_entry_id: None,
+            last_bubble_kind: 3,
+            last_bubble_anchor: None,
             bubble_close_flag: false,
             bubble_btn_rects: [None, None, None],
             bubble_panel_rect: None,
@@ -474,14 +480,20 @@ impl ReaderApp {
         };
 
         let sample_paths = ensure_sample_books(&app.data_dir);
+        let sample_tomb = crate::tombstones::load(&app.data_dir);
         let had_empty_library = app.library.is_empty();
-        for p in &sample_paths {
+        let kept_samples: Vec<_> = sample_paths.iter().filter(|p| {
+            let canon = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+            let sid = fnv1a_hex(&canon.to_string_lossy());
+            !sample_tomb.removed_library.contains(&sid)
+        }).cloned().collect();
+        for p in &kept_samples {
             let _ = app.import_to_library(p);
         }
         if let Some(p) = initial_open {
             let _ = app.open_book(&p);
         } else if auto_open_first_sample && had_empty_library {
-            if let Some(p0) = sample_paths.first() {
+            if let Some(p0) = kept_samples.first() {
                 let _ = app.open_book(p0);
             }
         }

@@ -145,6 +145,7 @@ pub fn ui_light_theme() -> Theme {
         radius: 7.0,
         radius_lg: 10.0,
         font_size_sm: 12.0,
+        motion: 0.16,
         ..Theme::light().with_font_size(13.0)
     }
 }
@@ -184,6 +185,7 @@ pub fn ui_dark_theme() -> Theme {
         radius: 7.0,
         radius_lg: 10.0,
         font_size_sm: 12.0,
+        motion: 0.16,
         ..Theme::dark().with_font_size(13.0)
     }
 }

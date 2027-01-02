@@ -2007,10 +2007,37 @@ impl ReaderApp {
     pub fn set_reading_font(&mut self, family_key: &str) {
         let known = crate::theme::READING_FONT_OPTIONS.iter().any(|(k, _, _)| *k == family_key);
         let key = if known { family_key } else { "" };
-        if self.settings.font_family == key {
+        let is_pdf_orig = self.book.as_ref().map(|b| b.format == crate::model::BookFormat::Pdf).unwrap_or(false) && !self.settings.pdf_text_mode;
+        let switch_to_text = !key.is_empty() && is_pdf_orig;
+        let changed = self.settings.font_family != key;
+        if !changed && !switch_to_text {
             return;
         }
         self.settings.font_family = key.to_string();
+        if switch_to_text {
+            self.settings.pdf_text_mode = true;
+        }
+        self.save_settings_now();
+        self.dirty_page = true;
+        self.dirty_cast = true;
+        self.ensure_page_current();
+        if switch_to_text {
+            let flabel = crate::theme::READING_FONT_OPTIONS.iter().find(|(k, _, _)| *k == key).map(|(_, l, _)| *l).unwrap_or("所选字体");
+            self.toast(&format!("PDF 原版字形固定，已切到文本模式应用「{flabel}」（点顶栏「原版」可切回）"));
+        }
+    }
+
+    pub fn adjust_reading_font_size(&mut self, delta: f32) {
+        let is_pdf_orig = self.book.as_ref().map(|b| b.format == crate::model::BookFormat::Pdf).unwrap_or(false) && !self.settings.pdf_text_mode;
+        let new_fs = (self.settings.font_size + delta).clamp(13.0, 32.0);
+        if !is_pdf_orig && (self.settings.font_size - new_fs).abs() < 0.01 {
+            return;
+        }
+        self.settings.font_size = new_fs;
+        if is_pdf_orig {
+            self.settings.pdf_text_mode = true;
+            self.toast("PDF 原版字号固定，已切到文本模式调整字号（点顶栏「原版」可切回）");
+        }
         self.save_settings_now();
         self.dirty_page = true;
         self.dirty_cast = true;

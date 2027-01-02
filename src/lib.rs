@@ -89,4 +89,7 @@ mod reading_experience_tests;
 mod tech_borrow_tests;
 
 #[cfg(test)]
+mod font_pdf_apply_tests;
+
+#[cfg(test)]
 mod pill_bar_tests;

@@ -649,6 +649,7 @@ impl ReaderApp {
     }
 
     fn draw_parallel_compare(&mut self, ui: &mut Ui<'_>) {
+        let body_font_kind = crate::theme::reading_font_kind(&self.settings.font_family);
         struct RowView {
             key: crate::state::TransKey,
             source: String,
@@ -728,7 +729,7 @@ impl ReaderApp {
         let mut clicked_info: Option<(usize, usize, crate::state::TransKey)> = None;
 
         ui.row().w_fill().justify_center().py(10.0).px(14.0).children(|ui| {
-            ui.column().w(card_w).bg(paper_bg).rounded(10).px(16).py(16).gap(8).children(|ui| {
+            ui.column().font(body_font_kind).w(card_w).bg(paper_bg).rounded(10).px(16).py(16).gap(8).children(|ui| {
                 ui.row().w(card_inner_w).gap(16.0).items_center().pb(4.0).children(|ui| {
                     ui.text("原文").text_size(12).font_medium().text_color(muted_fg).w(col_w);
                     ui.row().w(col_w).justify_between().items_center().children(|ui| {

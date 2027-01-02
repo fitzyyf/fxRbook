@@ -377,6 +377,7 @@ impl ReaderApp {
     }
 
     fn draw_layout_bubble(&mut self, ui: &mut Ui<'_>) {
+        let pdf_orig_for_font_hint = self.book.as_ref().map(|b| b.format == crate::model::BookFormat::Pdf).unwrap_or(false) && !self.settings.pdf_text_mode;
         let theme_fg = ui.theme().foreground;
         let muted_fg = ui.theme().muted_foreground;
 
@@ -402,18 +403,19 @@ impl ReaderApp {
             if let Some(k) = pick_font {
                 self.set_reading_font(k);
             }
+            if pdf_orig_for_font_hint {
+                ui.text("PDF 原版字形固定，选字体会切到文本模式生效").text_size(11).text_color(muted_fg).w(296.0);
+            }
 
             // 字号 A- 16 A+
             ui.row().w(296.0).items_center().gap(8.0).children(|ui| {
                 ui.text("字号").text_size(12).text_color(muted_fg).w(52.0);
                 if ui.button("A-").outline().small().clicked() {
-                    self.settings.font_size = (self.settings.font_size - 1.0).max(13.0);
-                    self.save_settings_now();
+                    self.adjust_reading_font_size(-1.0);
                 }
                 ui.text(format!("{}", self.settings.font_size.round() as i32)).text_size(13).font_medium().text_color(theme_fg).w(28.0);
                 if ui.button("A+").outline().small().clicked() {
-                    self.settings.font_size = (self.settings.font_size + 1.0).min(32.0);
-                    self.save_settings_now();
+                    self.adjust_reading_font_size(1.0);
                 }
             });
 

@@ -88,6 +88,29 @@ fn is_local_url(url: &str) -> bool {
     url.starts_with("http://127.0.0.1") || url.starts_with("http://localhost") || url.starts_with("https://127.0.0.1")
 }
 
+/// 下载流专用超时：按「空闲无数据时间」判定卡死，慢速 CDN（如 100KB/s）持续下载几百秒也不会被误杀。
+pub(crate) fn download_read_timeout_secs_for(url: &str) -> u64 {
+    if is_local_url(url) { 2 } else { 45 }
+}
+
+fn agent_for_download(url: &str) -> ureq::Agent {
+    let read_idle = Duration::from_secs(download_read_timeout_secs_for(url));
+    let mut b = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(15))
+        .timeout_read(read_idle)
+        .timeout_write(Duration::from_secs(30))
+        .redirects(8)
+        .user_agent("FxRbook-Updater/0.2");
+    if !is_local_url(url) {
+        if let Some(px) = system_proxy_url() {
+            if let Ok(p) = ureq::Proxy::new(&px) {
+                b = b.proxy(p);
+            }
+        }
+    }
+    b.build()
+}
+
 fn agent_for_url(url: &str, read_timeout_secs: u64) -> ureq::Agent {
     let mut b = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(15))
@@ -241,8 +264,43 @@ fn read_all_capped<R: Read>(mut r: R, cap: u64) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-/// 流式下载到 .part 临时文件，边下边算 SHA-256；完成后校验 sha256（若有提供）再原子 rename 到目标路径。
+/// 可重试错误：网络请求失败、超时中断、连接提前结束、临时写盘失败。
+/// SHA-256 不符或超大小上限属于明确完整性/安全错误，不重试直接返回（交由上层增量回退全量或报错），避免白下三次坏包。
+pub(crate) fn is_retryable_download_error(msg: &str) -> bool {
+    !msg.contains("SHA-256 校验不符") && !msg.contains("超出预期大小上限") && !msg.contains("创建下载")
+}
+
+/// 流式下载（网络/断流最多自动尝试 3 次，每次重新建连并清理 .part），完成后校验 sha256 再原子 rename。
 pub fn download_file(
+    url: &str,
+    dest: &std::path::Path,
+    expected_sha256: Option<&str>,
+    max_bytes: u64,
+    mut on_progress: impl FnMut(u64, u64),
+) -> Result<u64, String> {
+    let mut last_err = String::new();
+    for attempt in 1..=3u32 {
+        on_progress(0, 0);
+        match download_file_once(url, dest, expected_sha256, max_bytes, &mut on_progress) {
+            Ok(n) => return Ok(n),
+            Err(e) => {
+                let retryable = is_retryable_download_error(&e);
+                last_err = e;
+                if !retryable || attempt >= 3 {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(200 * attempt as u64));
+            }
+        }
+    }
+    if last_err.is_empty() {
+        Err("下载失败：未知错误".to_string())
+    } else {
+        Err(last_err)
+    }
+}
+
+fn download_file_once(
     url: &str,
     dest: &std::path::Path,
     expected_sha256: Option<&str>,
@@ -255,14 +313,18 @@ pub fn download_file(
     let part = dest.with_extension("part");
     let _ = std::fs::remove_file(&part);
 
-    let agent = agent_for_url(url, 180);
+    let agent = agent_for_download(url);
     let resp = agent.get(url).call().map_err(|e| format!("下载失败：{e}"))?;
     let total = resp
         .header("Content-Length")
         .and_then(|s| s.trim().parse::<u64>().ok())
         .unwrap_or(0);
 
-    let mut f = std::fs::File::create(&part).map_err(|e| format!("创建下载临时文件失败：{e}"))?;
+    if total > max_bytes {
+        return Err("下载包超出预期大小上限，已中止".to_string());
+    }
+
+    let mut f = std::fs::File::create(&part).map_err(|e| format!("写入下载文件失败：{e}"))?;
     let mut r = resp.into_reader();
     let mut buf = [0u8; 65536];
     let mut received = 0u64;
@@ -286,8 +348,15 @@ pub fn download_file(
             last_report = Instant::now();
         }
     }
-    f.flush().ok();
+    if let Err(e) = f.flush() {
+        let _ = std::fs::remove_file(&part);
+        return Err(format!("写入下载文件失败：{e}"));
+    }
     drop(f);
+    if total > 0 && received < total {
+        let _ = std::fs::remove_file(&part);
+        return Err(format!("下载中断：连接提前结束（收到 {received}/{total} 字节）"));
+    }
     on_progress(received, total);
 
     let out_sha = ctx.finish();
@@ -320,3 +389,75 @@ pub fn bytes_of_sha256(sha_hex: &str) -> [u8; 32] {
     }
     out
 }
+
+
+#[cfg(test)]
+mod download_retry_tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    fn sha_hex_of(b: &[u8]) -> String {
+        digest(&SHA256, b).as_ref().iter().map(|x| format!("{x:02x}")).collect()
+    }
+
+    fn http_headers(len: usize) -> String {
+        format!("HTTP/1.1 200 OK\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n")
+    }
+
+    #[test]
+    fn download_read_timeout_policy_distinguishes_local_and_remote() {
+        assert_eq!(download_read_timeout_secs_for("http://127.0.0.1:8080/a.zip"), 2);
+        assert_eq!(download_read_timeout_secs_for("http://localhost:8080/a.zip"), 2);
+        assert_eq!(download_read_timeout_secs_for("https://github.com/x/y.zip"), 45);
+        assert!(is_retryable_download_error("下载中断：timed out reading response"));
+        assert!(is_retryable_download_error("下载中断：连接提前结束（收到 10/100 字节）"));
+        assert!(!is_retryable_download_error("下载文件 SHA-256 校验不符（期望 a，实际 b）"));
+        assert!(!is_retryable_download_error("下载包超出预期大小上限，已中止"));
+    }
+
+    #[test]
+    fn truncated_first_connection_auto_retries_and_succeeds_on_second() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let payload: Vec<u8> = (0..8192u32).map(|i| (i % 251) as u8).collect();
+        let expected = sha_hex_of(&payload);
+        let served = Arc::new(AtomicUsize::new(0));
+        let served_bg = served.clone();
+        let pl_bg = payload.clone();
+
+        let handle = std::thread::spawn(move || {
+            for _ in 0..2 {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut req = [0u8; 1024];
+                    let _ = stream.read(&mut req);
+                    let idx = served_bg.fetch_add(1, Ordering::SeqCst);
+                    let head = http_headers(pl_bg.len());
+                    let _ = stream.write_all(head.as_bytes());
+                    if idx == 0 {
+                        // 第一次故意只发 1/4 字节就关闭连接（模拟中途断流）
+                        let _ = stream.write_all(&pl_bg[..pl_bg.len() / 4]);
+                    } else {
+                        let _ = stream.write_all(&pl_bg);
+                    }
+                    let _ = stream.flush();
+                }
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!("fxr_dl_retry_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let dest = dir.join("ok.zip");
+        let url = format!("http://127.0.0.1:{}/file.zip", addr.port());
+        let res = download_file(&url, &dest, Some(&expected), 1024 * 1024, |_a, _b| {});
+        handle.join().unwrap();
+        let n = res.expect("断流后自动重试第二次应下载成功");
+        assert_eq!(n as usize, payload.len());
+        assert_eq!(served.load(Ordering::SeqCst), 2, "应恰好请求两次：首次断流 + 重试成功");
+        assert_eq!(std::fs::read(&dest).unwrap(), payload);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    }

@@ -48,7 +48,7 @@ impl ReaderApp {
         let search_extra = if has_search_meta { 92.0 } else { 0.0 };
         let right_w = 296.0 + search_extra;
         let left_w = (inner_w - 20.0 - mid_w - right_w).max(220.0);
-        let title_w = (left_w - 132.0).max(60.0);
+        let title_w = (left_w - 132.0).clamp(60.0, 300.0);
 
         ui.row().w(win_w).h(bar_h).bg(surf).pl(left_pad).pr(right_pad).items_center().gap(10.0).drag_window().children(|ui| {
             // 左：目录 / 书架 / 单行书名（整行高度内垂直居中）
@@ -125,6 +125,7 @@ impl ReaderApp {
             ui.row().w(right_w).items_center().justify_end().gap(8.0).children(|ui| {
                 let sr = ui.text_input(&mut self.search_query).placeholder("书内搜索").w(124.0).response();
                 self.text_input_focused = self.text_input_focused || sr.focused();
+                self.search_box_focused = sr.focused();
                 self.search_resp_cache = Some(sr.clone());
                 if sr.submitted() {
                     self.run_search();
@@ -162,7 +163,7 @@ impl ReaderApp {
                     self.save_settings_now();
                 }
 
-                if ui.button("导入图书").primary().small().clicked() {
+                if ui.button("导入").outline().small().small().clicked() {
                     trigger_open_dialog(ui);
                 }
             });
@@ -234,6 +235,20 @@ impl ReaderApp {
             if ui.shortcut_pressed(Shortcut::command('0')) {
                 self.reset_pdf_zoom();
             }
+        } else if !self.text_input_focused && self.book.is_some() {
+            // 文本阅读模式：与 PDF 缩放一致的 ⌘+/⌘-/⌘0 直接调字号（贴合用户习惯）
+            if ui.shortcut_pressed(Shortcut::command('=')) || ui.shortcut_pressed(Shortcut::command('+')) {
+                self.settings.font_size = (self.settings.font_size + 1.0).min(32.0);
+                self.save_settings_now();
+            }
+            if ui.shortcut_pressed(Shortcut::command('-')) {
+                self.settings.font_size = (self.settings.font_size - 1.0).max(13.0);
+                self.save_settings_now();
+            }
+            if ui.shortcut_pressed(Shortcut::command('0')) {
+                self.settings.font_size = 18.0;
+                self.save_settings_now();
+            }
         }
         if ui.shortcut_pressed(Shortcut::command('o')) {
             trigger_open_dialog(ui);
@@ -246,13 +261,22 @@ impl ReaderApp {
 
         if self.book.is_some() && !self.text_input_focused {
             if ui.take_key(Key::Left) || ui.take_key(Key::PageUp) {
-                self.go_to_page(self.page_index.saturating_sub(1), false);
+                self.go_step_prev();
             }
             if ui.take_key(Key::Right) || ui.take_key(Key::PageDown) {
-                self.go_to_page((self.page_index + 1).min(self.page_count().saturating_sub(1)), false);
+                self.go_step_next();
+            }
+            if !self.page_compare && ui.shortcut_pressed(Shortcut::new('v')) {
+                self.cycle_read_layout_mode();
             }
             if ui.take_key(Key::Space) {
                 self.toggle_play_pause();
+            }
+            if ui.take_key(Key::Escape) {
+                self.selected_range = None;
+            }
+            if ui.shortcut_pressed(Shortcut::command('z')) {
+                self.undo_last_voice_change();
             }
             if ui.shortcut_pressed(Shortcut::new('3')) {
                 self.toggle_sentence_split_focus();

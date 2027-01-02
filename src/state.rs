@@ -108,6 +108,14 @@ pub const SLEEP_OPTIONS: [(u32, &str); 4] = [
     (45, "45 分钟"),
 ];
 
+#[derive(Clone)]
+pub struct VoiceSnapshot {
+    pub multi_role: bool,
+    pub tts_mode: TtsMode,
+    pub role_configs: Vec<RoleConfig>,
+    pub role_voices: HashMap<String, RoleConfig>,
+}
+
 pub struct ReaderApp {
     pub data_dir: PathBuf,
     pub settings: Settings,
@@ -222,6 +230,18 @@ pub struct ReaderApp {
     pub(crate) selection_changed_at: Option<Instant>,
     pub sentence_split_paras: std::collections::HashSet<usize>,
     pub focus_para_anchor: Option<usize>,
+    pub voice_undo_stack: Vec<VoiceSnapshot>,
+    pub last_voice_edit_at: Option<Instant>,
+    pub search_box_focused: bool,
+    pub settings_ad_preview_open: bool,
+    pub ad_words_input: String,
+    pub last_ad_filter_info: (usize, String, Vec<crate::ad_clean::FilteredAdItem>),
+    pub view_columns: Vec<(usize, usize, usize, usize)>,
+    pub pdf_pre_tx: crossbeam_channel::Sender<crate::pdf_prerender_bg::PdfPreJob>,
+    pub pdf_pre_rx: crossbeam_channel::Receiver<crate::pdf_prerender_bg::PdfPreDone>,
+    pub pdf_pre_generation: u64,
+    pub pdf_pre_requested: std::collections::HashSet<(usize, u32)>,
+    pub last_pdf_pre_w_px: u32,
     pub focus_trans_key: Option<TransKey>,
     pub page_compare: bool,
 
@@ -272,6 +292,7 @@ impl ReaderApp {
         let show_left = settings.show_left_toc;
         let initial_dark_ui = settings.paper_theme.is_night();
         let (ocr_tx_c, ocr_rx_c) = pdf_ocr_bg::spawn_pdf_ocr_worker();
+        let (pdf_pre_tx_c, pdf_pre_rx_c) = crate::pdf_prerender_bg::spawn_pdf_prerender_worker();
 
         let init_icloud_cfg = crate::icloud_store::load_cloud_config(&data_dir);
         let init_zlib_site = crate::zlib_client::ZlibClient::load_session(&data_dir).site;
@@ -384,6 +405,18 @@ impl ReaderApp {
             selection_changed_at: None,
             sentence_split_paras: std::collections::HashSet::new(),
             focus_para_anchor: None,
+            voice_undo_stack: Vec::new(),
+            last_voice_edit_at: None,
+            search_box_focused: false,
+            settings_ad_preview_open: false,
+            ad_words_input: String::new(),
+            last_ad_filter_info: (0, String::new(), Vec::new()),
+            view_columns: Vec::new(),
+            pdf_pre_tx: pdf_pre_tx_c,
+            pdf_pre_rx: pdf_pre_rx_c,
+            pdf_pre_generation: 0,
+            pdf_pre_requested: std::collections::HashSet::new(),
+            last_pdf_pre_w_px: 0,
             focus_trans_key: None,
             page_compare: false,
             search_query: String::new(),
@@ -511,6 +544,10 @@ impl ReaderApp {
         let canon = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
         // 只打开一次文档：直接由会话拿标题/作者/页数/封面，不再二次 PdfEngine::open
         let mut session = BookSession::open(&canon, self.settings.font_size, self.settings.line_height_ratio)?;
+        session.set_ad_filter(self.settings.ad_filter_enabled, self.settings.ad_custom_words.clone(), self.settings.font_size, self.settings.line_height_ratio);
+        session.set_pdf_reflow(self.settings.pdf_reflow);
+        self.pdf_pre_generation = self.pdf_pre_generation.wrapping_add(1);
+        self.pdf_pre_requested.clear();
         let id = fnv1a_hex(&canon.to_string_lossy());
         let real_pc = session.page_count();
 
@@ -748,6 +785,30 @@ impl ReaderApp {
                 self.selected_range = None;
             }
             self.current_snap = Some(snap);
+            self.view_columns.clear();
+            // 双栏或按章连续滑动：把对应页合成一份连续文本快照存入 current_snap，使选中/翻译/朗读按原字节区间零偏移工作
+            let is_reflow_text = self.book.as_ref().map(|b| b.format == crate::model::BookFormat::Epub || self.settings.pdf_text_mode).unwrap_or(false);
+            let eff_mode = crate::reading_focus::effective_read_layout_mode(self.settings.read_layout_mode, self.last_viewport.0, self.show_left, self.show_right, self.page_compare, self.settings.font_size);
+            if !self.page_compare && eff_mode != 0 && is_reflow_text && pc > 0 {
+                if let Some(b) = &mut self.book {
+                    if eff_mode == 1 {
+                        let mut parts = vec![(self.page_index, b.snapshot(self.page_index))];
+                        if self.page_index + 1 < pc {
+                            parts.push((self.page_index + 1, b.snapshot(self.page_index + 1)));
+                        }
+                        let (merged, vc) = crate::book_session::merge_view_snapshots(self.page_index, pc, &parts, true);
+                        self.current_snap = Some(merged);
+                        self.view_columns = vc;
+                    } else {
+                        let ch_pages: Vec<usize> = b.pages_of_chapter(self.page_index).into_iter().take(60).collect();
+                        let ch_pages = if ch_pages.is_empty() { vec![self.page_index] } else { ch_pages };
+                        let parts: Vec<(usize, crate::book_session::PageSnapshot)> = ch_pages.into_iter().map(|np| (np, b.snapshot(np))).collect();
+                        let (merged, vc) = crate::book_session::merge_view_snapshots(self.page_index, pc, &parts, false);
+                        self.current_snap = Some(merged);
+                        self.view_columns = vc;
+                    }
+                }
+            }
             self.dirty_page = false;
             self.dirty_cast = true;
         }
@@ -772,9 +833,11 @@ impl ReaderApp {
                 let mut segs = casting::cast_segments(&snap.text, self.settings.multi_role);
                 let spans: Vec<(usize, usize)> = segs.iter().map(|s| (s.start, s.end)).collect();
                 let keep = crate::reading_focus::running_segment_keep_mask(&snap.text, &spans, &neighbor_texts);
+                let custom_w = self.settings.ad_custom_words.clone();
+                let ad_keep: Vec<bool> = segs.iter().map(|s| self.settings.ad_filter_enabled && crate::ad_clean::classify_ad_line(snap.text.get(s.start..s.end).unwrap_or(""), 0, &custom_w).is_some()).collect();
                 let mut i = 0usize;
                 segs.retain(|_| {
-                    let k = keep.get(i).copied().unwrap_or(true);
+                    let k = keep.get(i).copied().unwrap_or(true) && !ad_keep.get(i).copied().unwrap_or(false);
                     i += 1;
                     k
                 });
@@ -785,12 +848,30 @@ impl ReaderApp {
         }
     }
 
+    /// 返回正文内宽 cw 与分页正文高预算 ch（draw_text_page 的纸卡内宽 = cw、内高 = ch + 安全余量，两者严格同源）
     pub(crate) fn epub_page_metrics(&self) -> (f32, f32) {
         let left_w = if self.show_left { 240.0 } else { 0.0 };
         let right_w = if self.show_right { 348.0 } else { 0.0 };
-        let avail_w = (self.last_viewport.0 - left_w - right_w - 110.0).clamp(340.0, 860.0);
-        let avail_h = (self.last_viewport.1 - 175.0).clamp(380.0, 1100.0);
-        (avail_w - 72.0, avail_h - 72.0)
+        let stage_w = (self.last_viewport.0 - left_w - right_w).max(320.0);
+        // 黄金行宽：约 40~42 个汉字宽（font 18 时约 756pt），不再写死窄版心
+        let max_cw = (self.settings.font_size * 42.0).clamp(680.0, 1000.0);
+        let cw = (stage_w - 80.0).min(max_cw).max(260.0);
+        let banner_res = if self.update_state.kind != crate::updater::UpdateUiKind::Hidden { 48.0 } else { 0.0 };
+        // 视口高 - 顶栏48 - 副栏36 - 底栏64 - 横幅(若有) - 上下外留白20 - 纸卡上下内边距48 - 一行防溢出余量28
+        let card_outer_h = (self.last_viewport.1 - 148.0 - banner_res - 20.0).max(260.0);
+        let mut ch = (card_outer_h - 48.0 - 28.0).max(200.0);
+        if self.settings.inline_bilingual && !self.page_compare {
+            // 内联双语每段下多一段译文（约占原文高度的 1.6~2 倍），每页原文预算收紧到 ~48% 保证整页双语刚好一张纸内
+            ch = (ch * 0.62).max(180.0);
+        }
+        let eff_mode = crate::reading_focus::effective_read_layout_mode(self.settings.read_layout_mode, self.last_viewport.0, self.show_left, self.show_right, self.page_compare, self.settings.font_size);
+        if eff_mode == 1 {
+            let max_col = (self.settings.font_size * 38.0).clamp(300.0, 640.0);
+            let col_cw = (((stage_w - 80.0) - 24.0) / 2.0).min(max_col).max(220.0);
+            (col_cw, ch)
+        } else {
+            (cw, ch)
+        }
     }
 
     fn recompute_role_counts(&mut self) {
@@ -878,6 +959,7 @@ impl ReaderApp {
     }
 
     pub fn update_role_config(&mut self, updated: RoleConfig, persist_override: bool) {
+        self.push_voice_undo();
         if let Some(slot) = self.role_configs.iter_mut().find(|r| r.speaker == updated.speaker) {
             *slot = updated.clone();
         } else {
@@ -902,11 +984,17 @@ impl ReaderApp {
         if self.settings.tts_mode == mode {
             return;
         }
+        self.push_voice_undo();
+        let cur_off = self.tts_snap.seg_global_range.map(|(s, _)| s);
+        let was_active = self.reading_session && self.tts_snap.active && !self.tts_snap.paused && self.reading_page_index == self.page_index;
         self.stop_reading();
         self.settings.tts_mode = mode;
         self.remap_role_voices_for_mode();
         self.save_settings_now();
         self.toast(if mode == TtsMode::EdgeOnline { "已切换在线自然声" } else { "已切换系统自带语音" });
+        if was_active {
+            self.start_reading_from(cur_off);
+        }
     }
 
     fn remap_role_voices_for_mode(&mut self) {
@@ -923,6 +1011,7 @@ impl ReaderApp {
     }
 
     pub fn reset_roles_auto(&mut self) {
+        self.push_voice_undo();
         let mut rc = self.auto_cast_for_mode(&self.discovered_speakers);
         for c in &mut rc {
             c.color_index = self.role_configs.iter().find(|r| r.speaker == c.speaker).map(|r| r.color_index).unwrap_or(c.color_index);
@@ -1463,6 +1552,7 @@ impl ReaderApp {
         if self.settings.multi_role == on {
             return;
         }
+        self.push_voice_undo();
         let cur_off = self.tts_snap.seg_global_range.map(|(s, _)| s);
         let was_active = self.reading_session && self.tts_snap.active && !self.tts_snap.paused;
         self.settings.multi_role = on;
@@ -1639,5 +1729,265 @@ impl ReaderApp {
         let next_start = body[next_idx];
         self.focus_para_anchor = Some(next_start);
         self.reveal_para_start = Some(next_start);
+    }
+}
+
+
+impl ReaderApp {
+    pub(crate) fn push_voice_undo(&mut self) {
+        let should_push = self.last_voice_edit_at.map(|t| t.elapsed() > Duration::from_millis(600)).unwrap_or(true)
+            || self.voice_undo_stack.is_empty();
+        if should_push {
+            self.voice_undo_stack.push(VoiceSnapshot {
+                multi_role: self.settings.multi_role,
+                tts_mode: self.settings.tts_mode,
+                role_configs: self.role_configs.clone(),
+                role_voices: self.settings.role_voices.clone(),
+            });
+            while self.voice_undo_stack.len() > 10 {
+                self.voice_undo_stack.remove(0);
+            }
+        }
+        self.last_voice_edit_at = Some(Instant::now());
+    }
+
+    pub fn can_undo_voice_change(&self) -> bool {
+        !self.voice_undo_stack.is_empty()
+            && self.last_voice_edit_at.map(|t| t.elapsed() < Duration::from_secs(12)).unwrap_or(false)
+    }
+
+    pub fn undo_last_voice_change(&mut self) -> bool {
+        let Some(snap) = self.voice_undo_stack.pop() else { return false };
+        let cur_off = self.tts_snap.seg_global_range.map(|(s, _)| s);
+        let was_active = self.reading_session && self.tts_snap.active && !self.tts_snap.paused && self.reading_page_index == self.page_index;
+        self.stop_reading();
+        self.settings.multi_role = snap.multi_role;
+        self.settings.tts_mode = snap.tts_mode;
+        self.role_configs = snap.role_configs;
+        self.settings.role_voices = snap.role_voices;
+        self.dirty_cast = true;
+        self.ensure_page_current();
+        self.save_settings_now();
+        self.last_voice_edit_at = None;
+        if was_active {
+            self.start_reading_from(cur_off);
+        }
+        self.toast("已撤销配音修改");
+        true
+    }
+}
+
+
+impl ReaderApp {
+    /// 把当前书会话的过滤结果缓存到 app（进设置页 book 置 None 后也能展示预览明细）
+    pub fn capture_ad_filter_info(&mut self) {
+        if let Some(b) = &self.book {
+            self.last_ad_filter_info = (b.ad_filtered_count(), b.title.clone(), b.ad_filtered_samples());
+        }
+    }
+
+    /// 过滤开关或自定义词变化时应用；未在书内时记录缓存已关闭提示，回到书内时 open_book 自动应用最新设置
+    pub fn apply_ad_filter_now(&mut self) {
+        if let Some(b) = &mut self.book {
+            b.set_ad_filter(self.settings.ad_filter_enabled, self.settings.ad_custom_words.clone(), self.settings.font_size, self.settings.line_height_ratio);
+            self.capture_ad_filter_info();
+            self.selected_range = None;
+            self.dirty_cast = true;
+            self.dirty_page = true;
+            self.ensure_page_current();
+            self.save_progress_now();
+        } else if !self.settings.ad_filter_enabled {
+            self.last_ad_filter_info.0 = 0;
+            self.last_ad_filter_info.2.clear();
+        }
+    }
+}
+
+
+impl ReaderApp {
+    pub fn set_read_layout_mode(&mut self, mode: u8) {
+        let m = mode.min(2);
+        if self.settings.read_layout_mode == m {
+            return;
+        }
+        self.settings.read_layout_mode = m;
+        if m == 2 {
+            // 连续滑动按一整章顺读：切到当前章起点，滚到底即本章读完
+            if let Some(b) = &self.book {
+                if let Some(first_p) = b.pages_of_chapter(self.page_index).first().copied() {
+                    self.page_index = first_p;
+                }
+            }
+        }
+        self.page_compare = false;
+        self.last_parallel_page = None;
+        self.save_settings_now();
+        self.selected_range = None;
+        self.dirty_page = true;
+        self.dirty_cast = true;
+        self.ensure_page_current();
+        self.toast(match m {
+            1 => "阅读方式：双栏（左右两页同排，翻页一次两页）",
+            2 => "阅读方式：连续滑动（滚轮顺读本章，底栏按章翻）",
+            _ => "阅读方式：单页分页",
+        });
+    }
+
+    pub fn cycle_read_layout_mode(&mut self) {
+        let next = (self.settings.read_layout_mode + 1) % 3;
+        self.set_read_layout_mode(next);
+    }
+
+    /// 底栏与键盘 ←/→ 使用的智能翻步：双栏一次两页，连续滑动按章跳，其余按一页
+    fn eff_read_mode(&self) -> u8 {
+        crate::reading_focus::effective_read_layout_mode(self.settings.read_layout_mode, self.last_viewport.0, self.show_left, self.show_right, self.page_compare, self.settings.font_size)
+    }
+
+    pub fn go_step_prev(&mut self) {
+        let mode = self.eff_read_mode();
+        if mode == 2 {
+            if let Some(b) = &self.book {
+                let (prev_t, _, has_prev, _) = b.chapter_step_targets(self.page_index);
+                if has_prev {
+                    self.go_to_page(prev_t, false);
+                } else {
+                    self.toast("已经是第一章");
+                }
+            }
+        } else {
+            let step = if mode == 1 { 2 } else { 1 };
+            self.go_to_page(self.page_index.saturating_sub(step), false);
+        }
+    }
+
+    pub fn go_step_next(&mut self) {
+        let pc = self.page_count();
+        if pc == 0 {
+            return;
+        }
+        let mode = self.eff_read_mode();
+        if mode == 2 {
+            if let Some(b) = &self.book {
+                let (_, next_t, _, has_next) = b.chapter_step_targets(self.page_index);
+                if has_next {
+                    self.go_to_page(next_t, false);
+                } else {
+                    self.toast("已经是最后一章");
+                }
+            }
+        } else {
+            let step = if mode == 1 { 2 } else { 1 };
+            self.go_to_page((self.page_index + step).min(pc.saturating_sub(1)), false);
+        }
+    }
+
+    pub fn page_turn_labels(&self) -> (&'static str, &'static str) {
+        if self.eff_read_mode() == 2 {
+            ("上一章", "下一章")
+        } else {
+            ("上一页", "下一页")
+        }
+    }
+
+    pub fn set_inline_bilingual(&mut self, on: bool) {
+        if self.settings.inline_bilingual == on && (!on || !self.page_compare) {
+            return;
+        }
+        if on && self.page_compare {
+            self.close_parallel_compare();
+        }
+        self.settings.inline_bilingual = on;
+        self.last_parallel_page = None;
+        self.save_settings_now();
+        if on {
+            self.toast("已开启内联双语：每段原文下直接跟译文");
+            self.enqueue_parallel_page_quiet();
+        } else {
+            self.toast("已切回纯原文阅读");
+        }
+    }
+
+    pub fn set_translation_view_mode(&mut self, mode_idx: usize) {
+        match mode_idx {
+            1 => self.set_inline_bilingual(true),
+            2 => {
+                self.set_inline_bilingual(false);
+                self.translate_whole_page_compare();
+            }
+            _ => {
+                if self.page_compare {
+                    self.close_parallel_compare();
+                }
+                self.set_inline_bilingual(false);
+            }
+        }
+    }
+
+    pub fn translation_view_idx(&self) -> usize {
+        if self.page_compare { 2 } else if self.settings.inline_bilingual { 1 } else { 0 }
+    }
+}
+
+
+impl ReaderApp {
+    /// 后台预渲染相邻页位图（仅 PDF 原版模式；主线程只投递有界任务，不阻塞）
+    pub(crate) fn pump_pdf_prerender_and_request(&mut self) {
+        // 1. 收割已完成的后台位图，只接受当前打开文件且代数匹配的结果（generation 隔离旧预取）
+        while let Ok(done) = self.pdf_pre_rx.try_recv() {
+            if done.generation != self.pdf_pre_generation {
+                continue;
+            }
+            let cur_w = self.last_pdf_pre_w_px;
+            if cur_w == 0 {
+                continue;
+            }
+            let b1 = ((done.target_w_px.max(64) + 23) / 48) * 48;
+            let b2 = ((cur_w.max(64) + 23) / 48) * 48;
+            if b1 != b2 {
+                continue;
+            }
+            if let Some(bmp) = done.bitmap {
+                if let Some(session) = &mut self.book {
+                    if session.path == done.path {
+                        session.insert_prerendered_pdf_bitmap(done.page, cur_w, bmp, self.page_index);
+                    }
+                }
+            }
+        }
+
+        // 2. 投递相邻页预渲染（前 1 后 1 后 2），已在缓存或已投递过的跳过
+        if self.settings.pdf_text_mode || self.page_compare || self.settings.read_layout_mode != 0 {
+            return;
+        }
+        let page = self.page_index;
+        let pc = self.page_count();
+        let tw = self.last_pdf_pre_w_px;
+        if pc == 0 || tw < 64 {
+            return;
+        }
+        let bucket_w = ((tw.max(64) + 23) / 48) * 48;
+        let path = match &self.book {
+            Some(s) if s.format == crate::model::BookFormat::Pdf => s.path.clone(),
+            _ => return,
+        };
+        if self.pdf_pre_requested.len() > 64 {
+            self.pdf_pre_requested.clear();
+        }
+        let candidates = [page + 1, page.wrapping_sub(1), page + 2, page.wrapping_sub(2)];
+        for p in candidates {
+            if p >= pc || p == page {
+                continue;
+            }
+            if self.book.as_ref().map(|s| s.pdf_bitmap_is_cached(p, tw)).unwrap_or(false) {
+                continue;
+            }
+            if self.pdf_pre_requested.contains(&(p, bucket_w)) {
+                continue;
+            }
+            let job = crate::pdf_prerender_bg::PdfPreJob { path: path.clone(), page: p, target_w_px: tw, generation: self.pdf_pre_generation };
+            if self.pdf_pre_tx.try_send(job).is_ok() {
+                self.pdf_pre_requested.insert((p, bucket_w));
+            }
+        }
     }
 }

@@ -86,6 +86,14 @@ impl ReaderApp {
         if text.is_empty() {
             return;
         }
+        if let Err(msg) = crate::reading_focus::validate_translate_ready(
+            self.settings.translate.engine == crate::translate::TranslateEngine::OpenAICompatible,
+            &self.settings.translate.base_url,
+            &self.settings.translate.model,
+        ) {
+            self.toast(msg);
+            return;
+        }
         let key = TransKey { target_lang: self.settings.translate.target_lang.clone(), page, start: s, end: e };
         self.enqueue_translation(key, text, None);
     }
@@ -308,6 +316,12 @@ impl ReaderApp {
             self.search_auto_jump_pending = false;
             return;
         }
+        // 识别优于回忆：记录最近搜索词（去重置顶，最多留 5 个并持久化）
+        self.settings.recent_searches.retain(|s| s != &q);
+        self.settings.recent_searches.insert(0, q.clone());
+        self.settings.recent_searches.truncate(5);
+        self.save_settings_now();
+
         self.ensure_page_current();
         match self.book.as_ref().map(|b| b.format) {
             Some(BookFormat::Epub) => {
@@ -387,8 +401,9 @@ impl ReaderApp {
 
         if self.book.as_ref().map(|b| b.format == BookFormat::Pdf).unwrap_or(false) {
             self.pump_pdf_ocr();
+            self.pump_pdf_prerender_and_request();
         }
-        if self.page_compare && self.book.is_some() && self.last_parallel_page != Some(self.page_index) {
+        if (self.page_compare || self.settings.inline_bilingual) && self.book.is_some() && self.last_parallel_page != Some(self.page_index) {
             self.last_parallel_page = Some(self.page_index);
             self.enqueue_parallel_page_quiet();
         }
@@ -514,7 +529,7 @@ impl ReaderApp {
             if Instant::now() >= deadline {
                 let target = self.tr_prefetch_target_page;
                 self.tr_prefetch_deadline = None;
-                if self.page_index == target && self.page_compare {
+                if self.page_index == target && (self.page_compare || self.settings.inline_bilingual) {
                     self.enqueue_parallel_page_now();
                 }
             }
@@ -965,5 +980,34 @@ impl ReaderApp {
             crate::updater::spawn_new_binary_after_exit(&path);
             std::process::exit(0);
         }
+    }
+}
+
+
+impl ReaderApp {
+    /// 选中句就地翻译：在正文中该句下方直接出译文小卡，不强制弹开右侧面板把正文挤窄
+    pub fn translate_selected_inline(&mut self) {
+        self.ensure_page_current();
+        let Some((s, e)) = self.selected_range else {
+            self.toast("先点选一句再翻译");
+            return;
+        };
+        if let Err(msg) = crate::reading_focus::validate_translate_ready(
+            self.settings.translate.engine == crate::translate::TranslateEngine::OpenAICompatible,
+            &self.settings.translate.base_url,
+            &self.settings.translate.model,
+        ) {
+            self.toast(msg);
+            return;
+        }
+        let Some(snap) = &self.current_snap else { return };
+        let text = snap.text.get(s..e).unwrap_or("").trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        let key = TransKey { target_lang: self.settings.translate.target_lang.clone(), page: snap.page_index, start: s, end: e };
+        self.focus_trans_key = Some(key.clone());
+        // 复用静默投递通道（不强开右面板、不覆盖刚设的 focus_trans_key）
+        self.enqueue_translation_inner(key, text, None, true);
     }
 }

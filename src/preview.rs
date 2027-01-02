@@ -95,6 +95,34 @@ impl HeadlessUi {
         false
     }
 
+    /// 在逻辑像素坐标 (x, y) 模拟真实鼠标按下与松开（用于测试聚焦文本框、点击非按钮区域）
+    pub fn click_point(&mut self, app: &mut ReaderApp, x: f32, y: f32) {
+        self.step(app, 2, 16);
+        self.ctx.input.pointer = Some((x, y));
+        self.ctx.input.down = true;
+        self.ctx.input.pressed = true;
+        self.time += Duration::from_millis(16);
+        self.ctx.input.time = Some(self.time);
+        self.ctx.frame(&mut self.target, app);
+        self.ctx.input.pressed = false;
+        self.ctx.input.down = false;
+        self.ctx.input.released = true;
+        self.time += Duration::from_millis(16);
+        self.ctx.input.time = Some(self.time);
+        self.ctx.frame(&mut self.target, app);
+        self.clear_input_edges();
+        self.step(app, 2, 16);
+    }
+
+    /// 注入快捷键（如 Cmd+= 字号放大），与键盘 events 一样走真实 handle_shortcuts 路径
+    pub fn press_shortcut(&mut self, app: &mut ReaderApp, sc: cpui::Shortcut) {
+        self.step(app, 2, 16);
+        self.ctx.input.shortcuts.push(sc);
+        self.step(app, 1, 16);
+        self.ctx.input.shortcuts.clear();
+        self.step(app, 2, 16);
+    }
+
     pub fn press_key(&mut self, app: &mut ReaderApp, key: cpui::Key) {
         self.step(app, 2, 16);
         self.ctx.input.keys.push(key);

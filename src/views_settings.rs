@@ -11,6 +11,8 @@ use crate::translate::{target_lang_options, TranslateEngine};
 
 impl ReaderApp {
     pub fn open_settings_page(&mut self) {
+        self.capture_ad_filter_info();
+        self.ad_words_input = self.settings.ad_custom_words.join("，");
         self.settings_page_open = true;
         self.book = None;
         self.zlib_page_open = false;
@@ -146,6 +148,36 @@ impl ReaderApp {
                         // 阅读排版：专注样式与书架视图
                         ui.column().w(col_w).bg(surf).rounded(10).p(14).gap(10).children(|ui| {
                             ui.text("阅读排版").font_medium().text_size(14).text_color(fg);
+                            ui.row().w(col_w - 28.0).items_center().gap(6.0).children(|ui| {
+                                ui.text("PDF 断行重排").text_size(13).text_color(muted_fg).w(label_w);
+                                for on in [true, false] {
+                                    let label = if on { "开" } else { "关" };
+                                    let cur = self.settings.pdf_reflow == on;
+                                    let b = if cur { ui.button(label).primary().small() } else { ui.button(label).outline().small() };
+                                    if b.aria_label(format!("PDF重排开关 {label}")).clicked() && !cur {
+                                        self.settings.pdf_reflow = on;
+                                        save_settings = true;
+                                        if let Some(bk) = &mut self.book {
+                                            bk.set_pdf_reflow(on);
+                                        }
+                                        self.selected_range = None;
+                                        self.dirty_page = true;
+                                        self.dirty_cast = true;
+                                        self.ensure_page_current();
+                                    }
+                                }
+                            });
+                            ui.row().w(col_w - 28.0).items_center().gap(6.0).children(|ui| {
+                                ui.text("阅读方式").text_size(13).text_color(muted_fg).w(label_w);
+                                for (m, label) in [(0u8, "分页"), (1u8, "双栏"), (2u8, "滑动")] {
+                                    let cur = self.settings.read_layout_mode == m;
+                                    let b = if cur { ui.button(label).primary().small() } else { ui.button(label).outline().small() };
+                                    if b.aria_label(format!("阅读方式 {label}")).clicked() && !cur {
+                                        self.set_read_layout_mode(m);
+                                    }
+                                }
+                                ui.text("快捷键 V 切换").text_size(11).text_color(muted_fg);
+                            });
                             ui.row().w(col_w - 28.0).items_center().gap(6.0).children(|ui| {
                                 ui.text("专注样式").text_size(13).text_color(muted_fg).w(label_w);
                                 for (m, label) in [(0u8, "关闭"), (1u8, "周边淡化"), (2u8, "背景高亮")] {
@@ -388,6 +420,85 @@ impl ReaderApp {
                     });
                 });
             });
+                        // 书源清理（独立白卡；过滤广告开关与上方「自动连读」一致用开/关小按钮；最多展示前 6 条不嵌套滚动）
+                        let preview_box_bg = self.settings.paper_theme.card_bg();
+                        ui.column().w(col_w).bg(surf).rounded(10).p(14).gap(9).children(|ui| {
+                            ui.text("书源清理").font_medium().text_size(14).text_color(fg);
+                            ui.row().w(col_w - 28.0).items_center().gap(6.0).children(|ui| {
+                                ui.text("过滤广告").text_size(13).text_color(muted_fg).w(label_w);
+                                for on in [true, false] {
+                                    let label = if on { "开" } else { "关" };
+                                    let b = if self.settings.ad_filter_enabled == on { ui.button(label).primary().small() } else { ui.button(label).outline().small() };
+                                    if b.aria_label(format!("广告过滤开关 {label}")).clicked() && self.settings.ad_filter_enabled != on {
+                                        self.settings.ad_filter_enabled = on;
+                                        save_settings = true;
+                                        self.apply_ad_filter_now();
+                                    }
+                                }
+                            });
+                            if self.settings.ad_filter_enabled {
+                                ui.row().w(col_w - 28.0).items_center().gap(6.0).children(|ui| {
+                                    ui.text("屏蔽词").text_size(13).text_color(muted_fg).w(label_w);
+                                    let wr = ui.text_input(&mut self.ad_words_input).placeholder("某群号等，逗号分隔").w(214.0).response();
+                                    self.text_input_focused = self.text_input_focused || wr.focused();
+                                    if ui.button("应用").outline().small().tooltip("只过滤 160 字以内且含屏蔽词的短段，防误删长正文").clicked() {
+                                        let words: Vec<String> = self.ad_words_input.split(['，', ',', '、', '\n'])
+                                            .map(|w| w.trim().to_string())
+                                            .filter(|w| w.chars().count() >= 2)
+                                            .collect();
+                                        self.settings.ad_custom_words = words;
+                                        save_settings = true;
+                                        self.apply_ad_filter_now();
+                                        self.toast("已应用屏蔽词");
+                                    }
+                                });
+                            }
+                            ui.row().w(col_w - 28.0).items_center().justify_between().children(|ui| {
+                                let info_txt = if !self.settings.ad_filter_enabled {
+                                    "过滤已关 · 原文全部保留显示".to_string()
+                                } else if self.last_ad_filter_info.1.is_empty() {
+                                    "打开书后这里统计过滤结果".to_string()
+                                } else {
+                                    format!("《{}》已滤 {} 处", crate::ui_kit::truncate_chars(&self.last_ad_filter_info.1, 12), self.last_ad_filter_info.0)
+                                };
+                                ui.text(info_txt).text_size(12).text_color(muted_fg).truncate();
+                                let pl = if self.settings_ad_preview_open { "收起" } else { "明细" };
+                                if ui.button(pl).outline().small().aria_label(format!("广告过滤明细{pl}")).clicked() {
+                                    self.settings_ad_preview_open = !self.settings_ad_preview_open;
+                                }
+                            });
+                            if self.settings_ad_preview_open {
+                                let samples = self.last_ad_filter_info.2.clone();
+                                if samples.is_empty() {
+                                    ui.text(if self.settings.ad_filter_enabled { "暂无过滤记录（先打开一本书）" } else { "已恢复原貌，重开过滤即可再次清理" })
+                                        .text_size(12).text_color(muted_fg).w(col_w - 28.0);
+                                } else {
+                                    ui.column().w(col_w - 28.0).bg(preview_box_bg).rounded(8.0).p(8.0).gap(6.0).children(|ui| {
+                                        for it in samples.iter().take(6) {
+                                            ui.column().w(col_w - 44.0).gap(2.0).children(|ui| {
+                                                ui.text(format!("{} · {}", it.reason, it.where_label)).text_size(11).text_color(muted_fg).truncate();
+                                                ui.text(&it.excerpt).text_size(12).line_height(18).text_color(fg).w(col_w - 44.0);
+                                            });
+                                        }
+                                        if samples.len() > 6 {
+                                            ui.text(format!("… 另有 {} 处，共 {} 处", samples.len() - 6, samples.len())).text_size(11).text_color(muted_fg);
+                                        }
+                                    });
+                                }
+                            }
+                            ui.row().w(col_w - 28.0).items_center().justify_between().children(|ui| {
+                                ui.text("不改原文件，关闭过滤即还原").text_size(11).text_color(muted_fg);
+                                if self.settings.ad_filter_enabled {
+                                    if ui.button("关闭过滤还原原文").outline().small().clicked() {
+                                        self.settings.ad_filter_enabled = false;
+                                        save_settings = true;
+                                        self.apply_ad_filter_now();
+                                        self.toast("已关闭过滤，回书内即恢复原文");
+                                    }
+                                }
+                            });
+                        });
+
         });
 
         if save_settings {

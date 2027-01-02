@@ -83,6 +83,8 @@ impl Default for TtsSnapshot {
 }
 
 struct TtsShared {
+    speaking_started_at: Option<Instant>,
+    start_fail_count: u32,
     active: bool,
     paused: bool,
     all_finished: bool,
@@ -117,6 +119,8 @@ impl Default for TtsShared {
             seg_texts: Vec::new(),
             seg_post_delays: Vec::new(),
             word_local: HashMap::new(),
+            speaking_started_at: None,
+            start_fail_count: 0,
             next_not_before: None,
             last_event: Instant::now(),
             last_error: None,
@@ -168,12 +172,15 @@ define_class!(
     #[allow(deprecated, non_snake_case)]
     unsafe impl NSSpeechSynthesizerDelegate for TtsDelegate {
         #[unsafe(method(speechSynthesizer:didFinishSpeaking:))]
-        fn speechSynthesizer_didFinishSpeaking(&self, _sender: &NSSpeechSynthesizer, finished_speaking: bool) {
+        fn speechSynthesizer_didFinishSpeaking(&self, sender: &NSSpeechSynthesizer, finished_speaking: bool) {
+            let synth_is_speaking = sender.isSpeaking();
             if let Ok(mut g) = self.ivars().shared.lock() {
-                g.last_event = Instant::now();
-                if !g.active {
+                let elapsed_ms = g.speaking_started_at.map(|s| s.elapsed().as_millis() as u64).unwrap_or(0);
+                if !should_accept_finish_event(g.active, g.paused, g.playing.is_some(), finished_speaking, synth_is_speaking, elapsed_ms) {
+                    // 旧段迟到的完成/打断回调：不取走 playing、不写 finished_set，让当前新段继续自然播完
                     return;
                 }
+                g.last_event = Instant::now();
                 if let Some(idx) = g.playing.take() {
                     // 手动暂停在词边界不会触发 didFinish；若 finished_speaking=false 且非手动 stop，说明被中断/出错
                     if finished_speaking || !g.paused {
@@ -237,6 +244,27 @@ impl TtsDelegate {
         let this = Self::alloc(mtm).set_ivars(TtsIvars { shared });
         unsafe { msg_send![super(this), init] }
     }
+}
+
+/// 判断 didFinishSpeaking 回调是否属于当前正在播的那一段（纯函数，可在任意线程单测）。
+pub fn should_accept_finish_event(
+    active: bool,
+    paused: bool,
+    playing_some: bool,
+    finished_speaking: bool,
+    synth_is_speaking: bool,
+    speaking_elapsed_ms: u64,
+) -> bool {
+    if !active || paused || !playing_some {
+        return false;
+    }
+    if synth_is_speaking || !finished_speaking {
+        return false;
+    }
+    if speaking_elapsed_ms < 200 {
+        return false;
+    }
+    true
 }
 
 pub struct TtsEngine {
@@ -369,87 +397,96 @@ impl TtsEngine {
     }
 
     fn try_start_next_segment(&mut self) {
-        loop {
-            // 1. 检查是否有到点该起的下一段，取出对应 item
-            let next_pick = {
-                let mut g = match self.shared.lock() {
-                    Ok(g) => g,
-                    Err(_) => return,
-                };
-                if !g.active || g.paused || g.playing.is_some() {
-                    return;
-                }
-                if let Some(t) = g.next_not_before {
-                    if Instant::now() < t {
-                        return;
-                    }
-                }
-                if g.next_batch_idx >= self.batch.len() {
-                    g.all_finished = true;
-                    g.active = false;
-                    g.paused = false;
-                    return;
-                }
-                let idx = g.next_batch_idx;
-                g.next_batch_idx += 1;
-                g.active_seg = Some(idx);
-                g.playing = Some(idx);
-                Some((idx, self.batch[idx].clone()))
+        // 每次最多尝试启动一段（去掉同步 loop，杜绝启动 false 时一口气把整页标完成的级联 bug）
+        let next_idx = {
+            let mut g = match self.shared.lock() {
+                Ok(g) => g,
+                Err(_) => return,
             };
-
-            let Some((idx, item)) = next_pick else { return };
-
-            // 2. 在主线程设置本段声线 / 语速 / 音调 / 音量
-            let mut voice_set = false;
-            if let Some(vid) = &item.voice_id {
-                if !vid.is_empty() {
-                    let vname = NSSpeechSynthesizerVoiceName::from_str(vid);
-                    voice_set = self.synth.setVoice(Some(&vname));
-                }
-            }
-            if !voice_set {
-                let _ = &item.fallback_lang;
-                let def = NSSpeechSynthesizer::defaultVoice();
-                let _: bool = self.synth.setVoice(Some(&def));
-            }
-
-            let wpm = (self.default_rate * item.rate.clamp(0.45, 2.6)).clamp(70.0, 520.0);
-            self.synth.setRate(wpm);
-            self.synth.setVolume(item.volume.clamp(0.0, 1.0));
-
-            // NSSpeech 音调基准默认约 44（Hz 尺度），按默认基准比例缩放并每段无条件设置（保证回到 1.0 能还原）
-            let target_pitch = (self.default_pitch_base * item.pitch).clamp(10.0, 120.0);
-            let num = NSNumber::numberWithFloat(target_pitch);
-            let _: Result<(), _> = unsafe {
-                self.synth.setObject_forProperty_error(
-                    Some(&*(Retained::as_ptr(&num) as *const AnyObject)),
-                    NSSpeechPitchBaseProperty,
-                )
-            };
-
-            let ns_text = NSString::from_str(&item.text);
-            let ok = self.synth.startSpeakingString(&ns_text);
-            if ok {
-                if let Ok(mut g) = self.shared.lock() {
-                    g.started_set.insert(idx);
-                    g.last_event = Instant::now();
-                }
+            if !g.active || g.paused || g.playing.is_some() {
                 return;
-            } else {
-                // 单段合成启动失败：标记该段完成并立刻尝试下一段，避免卡死整页
-                let mut g = match self.shared.lock() {
-                    Ok(g) => g,
-                    Err(_) => return,
-                };
-                g.playing = None;
-                g.finished_set.insert(idx);
+            }
+            if let Some(t) = g.next_not_before {
+                if Instant::now() < t {
+                    return;
+                }
+            }
+            if g.next_batch_idx >= self.batch.len() {
+                g.all_finished = true;
+                g.active = false;
+                g.paused = false;
+                return;
+            }
+            g.next_batch_idx
+        };
+
+        // 底层合成器还没停干净（stopSpeaking 异步停止中）：等 60ms 再试，绝不在还在发声时抢跑 startSpeakingString
+        if self.synth.isSpeaking() {
+            if let Ok(mut g) = self.shared.lock() {
+                g.next_not_before = Some(Instant::now() + Duration::from_millis(60));
+            }
+            return;
+        }
+
+        let (idx, item) = {
+            let mut g = match self.shared.lock() {
+                Ok(g) => g,
+                Err(_) => return,
+            };
+            if !g.active || g.paused || g.playing.is_some() || g.next_batch_idx >= self.batch.len() {
+                return;
+            }
+            g.active_seg = Some(next_idx);
+            g.playing = Some(next_idx);
+            (next_idx, self.batch[next_idx].clone())
+        };
+
+        let mut voice_set = false;
+        if let Some(vid) = &item.voice_id {
+            if !vid.is_empty() {
+                let vname = NSSpeechSynthesizerVoiceName::from_str(vid);
+                voice_set = self.synth.setVoice(Some(&vname));
+            }
+        }
+        if !voice_set {
+            let def = NSSpeechSynthesizer::defaultVoice();
+            let _: bool = self.synth.setVoice(Some(&def));
+        }
+        let wpm = (self.default_rate * item.rate.clamp(0.45, 2.6)).clamp(70.0, 520.0);
+        self.synth.setRate(wpm);
+        self.synth.setVolume(item.volume.clamp(0.0, 1.0));
+        let target_pitch = (self.default_pitch_base * item.pitch).clamp(10.0, 120.0);
+        let num = NSNumber::numberWithFloat(target_pitch);
+        let _: Result<(), _> = unsafe {
+            self.synth.setObject_forProperty_error(
+                Some(&*(Retained::as_ptr(&num) as *const AnyObject)),
+                NSSpeechPitchBaseProperty,
+            )
+        };
+
+        let ns_text = NSString::from_str(&item.text);
+        let ok = self.synth.startSpeakingString(&ns_text);
+        if ok {
+            if let Ok(mut g) = self.shared.lock() {
+                g.next_batch_idx += 1;
+                g.start_fail_count = 0;
                 g.started_set.insert(idx);
+                g.speaking_started_at = Some(Instant::now());
+                g.last_event = Instant::now();
                 g.next_not_before = None;
-                if g.finished_set.len() >= g.seg_count && g.seg_count > 0 {
-                    g.all_finished = true;
+            }
+        } else {
+            // 启动返回 false：回滚 playing，绝不标完成不前进游标，退避后重试同一段；连续失败过多如实报错
+            if let Ok(mut g) = self.shared.lock() {
+                g.playing = None;
+                g.start_fail_count = g.start_fail_count.saturating_add(1);
+                if g.start_fail_count >= 40 {
+                    g.last_error = Some("系统语音多次启动失败，请在伴读面板换一个声线或切换在线自然声".to_string());
                     g.active = false;
                     return;
                 }
+                let backoff_ms = (80 + (g.start_fail_count as u64) * 20).min(400);
+                g.next_not_before = Some(Instant::now() + Duration::from_millis(backoff_ms));
             }
         }
     }
@@ -742,5 +779,30 @@ mod tests {
         }
         assert_eq!(keys.len(), 7);
         assert!(cfg.iter().all(|c| c.pitch >= 0.7 && c.pitch <= 1.35));
+    }
+}
+
+
+#[cfg(test)]
+mod tts_race_gate_tests {
+    use super::should_accept_finish_event;
+
+    #[test]
+    fn stale_finish_callback_while_new_speech_playing_is_ignored() {
+        assert!(!should_accept_finish_event(true, false, true, true, true, 30));
+        assert!(!should_accept_finish_event(true, false, true, false, true, 30));
+    }
+
+    #[test]
+    fn external_interrupt_and_early_start_finish_not_marked_done() {
+        assert!(!should_accept_finish_event(true, false, true, false, false, 3000));
+        assert!(!should_accept_finish_event(true, false, true, true, false, 120));
+        assert!(!should_accept_finish_event(true, true, true, true, false, 3000));
+        assert!(!should_accept_finish_event(false, false, false, true, false, 3000));
+    }
+
+    #[test]
+    fn genuine_natural_finish_is_accepted() {
+        assert!(should_accept_finish_event(true, false, true, true, false, 2400));
     }
 }

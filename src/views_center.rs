@@ -8,10 +8,14 @@ use crate::model::{BlockKind, BookFormat};
 use crate::persist::SPEED_OPTIONS;
 use crate::state::ReaderApp;
 
+#[derive(Clone)]
 struct ParaDraw {
     start: usize,
     end: usize,
     para_start: usize,
+    col_slot: usize,
+    tr_after: Option<(usize, usize)>,
+    src_para_text: String,
     is_focused: bool,
     is_heading: bool,
     font_size: f32,
@@ -45,31 +49,55 @@ impl ReaderApp {
 
         ui.column().w_fill().h_fill().bg(center_bg).children(|ui| {
             ui.row().w_fill().px(16.0).pt(9.0).pb(7.0).items_center().justify_between().gap(12.0).children(|ui| {
-                let chap_w = (self.last_viewport.0 - (if self.show_right { 348.0 } else { 0.0 }) - 430.0).clamp(110.0, 760.0);
+                let ad_n = if is_parallel { 0 } else { self.book.as_ref().map(|b| b.ad_filtered_count()).unwrap_or(0) };
+                let stage_w = self.last_viewport.0 - (if self.show_left { 236.0 } else { 0.0 }) - (if self.show_right { 348.0 } else { 0.0 });
+                let chap_w = (stage_w - 372.0 - if ad_n > 0 { 128.0 } else { 0.0 }).clamp(60.0, 600.0);
+                let recent_qs: Vec<String> = self.settings.recent_searches.iter().take(3).cloned().collect();
+                let show_recent = self.search_box_focused && !recent_qs.is_empty();
+                let mut pick_recent: Option<String> = None;
                 ui.row().items_center().gap(8.0).children(|ui| {
-                    if is_parallel {
-                        ui.badge("左右对照");
-                    } else if is_ocr {
-                        ui.badge("OCR");
+                    if show_recent {
+                        ui.text("最近搜索").text_size(12).text_color(muted_fg);
+                        for q in &recent_qs {
+                            let b = ui.button(crate::ui_kit::truncate_chars(q, 10)).outline().small()
+                                .aria_label(format!("重搜最近关键词 {q}")).response();
+                            if b.clicked() {
+                                pick_recent = Some(q.clone());
+                            }
+                        }
+                    } else {
+                        if is_parallel {
+                            ui.badge("左右对照");
+                        } else if is_ocr {
+                            ui.badge("文字识别");
+                        }
+                        ui.text(chap_title).text_size(13).text_color(muted_fg).w(chap_w).truncate();
+                        if ad_n > 0 {
+                            if ui.button(format!("已滤广告 {ad_n} 处")).ghost().small().tooltip("查看本书被过滤的广告原文或关闭过滤还原，不改动原文件").clicked() {
+                                self.settings_ad_preview_open = true;
+                                self.open_settings_page();
+                            }
+                        }
                     }
-                    ui.text(chap_title).text_size(13).text_color(muted_fg).w(chap_w).truncate();
                 });
-                ui.row().items_center().gap(6.0).children(|ui| {
-                    if is_parallel && ui.button("退出对照").outline().small().clicked() {
-                        self.close_parallel_compare();
+                if let Some(q) = pick_recent {
+                    self.search_query = q;
+                    self.run_search();
+                }
+                ui.row().items_center().gap(10.0).children(|ui| {
+                    ui.text(format!("第 {}/{} 页 · {}%", page + 1, pc.max(1), (progress * 100.0).round() as u32)).text_size(12).text_color(muted_fg).w(128.0).truncate();
+                    let mut tv_mode = self.translation_view_idx();
+                    let (_, seg_wrap_r) = ui.column().children_with_response(|ui| {
+                        ui.segmented(&mut tv_mode).small().children(|g| {
+                            g.item(0, "原文");
+                            g.item(1, "双语");
+                            g.item(2, "对照");
+                        });
+                    });
+                    ui.tooltip(&seg_wrap_r, "正文翻译显示方式：纯原文 / 段下内联双语 / 左右分栏对照");
+                    if tv_mode != self.translation_view_idx() {
+                        self.set_translation_view_mode(tv_mode);
                     }
-                    if ui.button("上一页").ghost().small().icon(IconName::ChevronLeft).icon_only().tooltip("上一页").disabled(page == 0)
-                        .response().clicked()
-                    {
-                        self.go_to_page(page.saturating_sub(1), false);
-                    }
-                    ui.text(format!("第 {} / {} 页", page + 1, pc.max(1))).text_size(13).text_color(muted_fg);
-                    if ui.button("下一页").ghost().small().icon(IconName::ChevronRight).icon_only().tooltip("下一页").disabled(page + 1 >= pc)
-                        .response().clicked()
-                    {
-                        self.go_to_page((page + 1).min(pc.saturating_sub(1)), false);
-                    }
-                    ui.text(format!("{}%", (progress * 100.0).round() as u32)).text_size(11).text_color(muted_fg).w(36.0);
                 });
             });
 
@@ -93,6 +121,20 @@ impl ReaderApp {
                 });
             }
 
+            // 2px 极细全书进度线（借 Torto 阅读进度感思路，零额外高度文字）
+            {
+                let left_w = if self.show_left { 236.0 } else { 0.0 };
+                let right_w = if self.show_right { 348.0 } else { 0.0 };
+                let track_w = (self.last_viewport.0 - left_w - right_w).max(0.0).floor();
+                let fill_w = (track_w * progress).clamp(0.0, track_w).floor();
+                let bar_c = Color::hex(0x2E6F68);
+                ui.row().w(track_w).h(2.0).children(|ui| {
+                    if fill_w >= 1.0 {
+                        ui.column().w(fill_w).h(2.0).bg(bar_c).children(|_| {});
+                    }
+                });
+            }
+
             self.draw_update_banner(ui);
 
             ui.scroll().w_fill().h_fill().children(|ui| {
@@ -112,8 +154,8 @@ impl ReaderApp {
         let left_w = if self.show_left { 236.0 } else { 0.0 };
         let right_w = if self.show_right { 348.0 } else { 0.0 };
         let center_w = self.last_viewport.0 - left_w - right_w;
-        let max_w = (center_w - 96.0).clamp(280.0, 1200.0) * self.pdf_zoom;
-        let avail_h = ((self.last_viewport.1 - 220.0).max(340.0)) * self.pdf_zoom;
+        let max_w = (center_w - 40.0).max(260.0) * self.pdf_zoom;
+        let avail_h = ((self.last_viewport.1 - 184.0).max(320.0)) * self.pdf_zoom;
         let paper = self.settings.paper_theme;
 
         let (pt_w, pt_h) = self.book.as_ref().map(|b| b.page_point_size(page)).unwrap_or((595.0, 842.0));
@@ -124,6 +166,7 @@ impl ReaderApp {
         let pdf_quiet = self.pdf_zoom_changed_at.map(|t| t.elapsed().as_millis() >= 140).unwrap_or(true);
         if !pdf_quiet { ui.request_repaint_after(std::time::Duration::from_millis(150)); }
         let pdf_target_w = crate::reading_focus::pdf_render_width(disp_w, pdf_quiet);
+        self.last_pdf_pre_w_px = pdf_target_w;
         let Some(bmp) = self.book.as_mut().and_then(|s| s.render_pdf_bitmap(page, pdf_target_w)) else {
             ui.column().w_fill().p(40.0).children(|ui| {
                 ui.text("正在渲染书页…").muted();
@@ -211,10 +254,8 @@ impl ReaderApp {
         let paper = self.settings.paper_theme;
         let fs = self.settings.font_size;
         let lh = fs * self.settings.line_height_ratio;
-        let fg = paper.text_fg();
         let muted_fg = paper.muted_fg();
         let surf = ui.theme().surface;
-        let focus_mode = self.settings.focus_mode;
 
         let (snap_text, paras) = match &self.current_snap {
             Some(s) => (s.text.clone(), s.paras.clone()),
@@ -245,10 +286,21 @@ impl ReaderApp {
         }
 
         // 给 [s,e) 区间构造带高亮底色切分的 run（字节 key 保持原文真实全局偏移）
-        let build_runs = |gs: usize, ge: usize| -> Vec<(String, usize, Option<Color>)> {
+        let build_runs = |gs: usize, ge: usize, normalize_nl: bool| -> Vec<(String, usize, Option<Color>)> {
             let mut cuts = BTreeSet::new();
             cuts.insert(gs);
             cuts.insert(ge);
+            if normalize_nl {
+                // 跨行合并的 PDF 段：按原文字节区间切出句边界，避免把两句并进一个 link 导致点句选中偏差
+                for sp in crate::casting::split_sentences(&snap_text) {
+                    if sp.start > gs && sp.start < ge {
+                        cuts.insert(sp.start);
+                    }
+                    if sp.end > gs && sp.end < ge {
+                        cuts.insert(sp.end);
+                    }
+                }
+            }
             let add_r = |r: Option<(usize, usize)>, cuts: &mut BTreeSet<usize>| {
                 if let Some((s, e)) = r {
                     let cs = s.max(gs);
@@ -282,13 +334,21 @@ impl ReaderApp {
                 } else {
                     None
                 };
-                out.push((piece.to_string(), a, bg));
+                let disp = if normalize_nl { crate::pdf_reflow::normalize_soft_wrap_display(piece) } else { piece.to_string() };
+                if !disp.is_empty() {
+                    out.push((disp, a, bg));
+                }
             }
             out
         };
 
         let mut items: Vec<ParaDraw> = Vec::new();
         let mut page_para_texts: Vec<String> = Vec::new();
+        let vcols = self.view_columns.clone();
+        let inline_bi = self.settings.inline_bilingual;
+        let col_of_byte = |byte_pos: usize| -> usize {
+            vcols.iter().find(|(_, s, e, _)| byte_pos >= *s && byte_pos < *e).map(|(_, _, _, sl)| *sl).unwrap_or(0)
+        };
         for p in &paras {
             let slice = snap_text.get(p.start..p.end).unwrap_or("").to_string();
             if slice.is_empty() { continue; }
@@ -299,7 +359,8 @@ impl ReaderApp {
                     let scale = match lv { 1 => 1.42, 2 => 1.24, _ => 1.12 };
                     let hfs = (fs * scale).min(34.0);
                     items.push(ParaDraw {
-                        start: p.start, end: p.end, para_start: p.start, is_focused: is_pf, is_heading: true,
+                        start: p.start, end: p.end, para_start: p.start, col_slot: col_of_byte(p.start), tr_after: None, src_para_text: slice.clone(),
+                        is_focused: is_pf, is_heading: true,
                         font_size: hfs, line_height: hfs * 1.45,
                         pt: if items.is_empty() { 2.0 } else { fs * 0.8 }, pb: fs * 0.45,
                         plain: slice, runs: Vec::new(),
@@ -317,120 +378,283 @@ impl ReaderApp {
                             let ga = p.start + sa;
                             let gb = p.start + sb;
                             items.push(ParaDraw {
-                                start: ga, end: gb, para_start: p.start, is_focused: is_pf, is_heading: false,
+                                start: ga, end: gb, para_start: p.start, col_slot: col_of_byte(ga),
+                                tr_after: if inline_bi && si + 1 == cnt { Some((p.start, p.end)) } else { None },
+                                src_para_text: slice.clone(),
+                                is_focused: is_pf, is_heading: false,
                                 font_size: fs, line_height: lh,
                                 pt: if si == 0 { base_pt } else { fs * 0.1 },
                                 pb: if si + 1 == cnt { base_pb } else { fs * 0.12 },
-                                plain: String::new(), runs: build_runs(ga, gb),
+                                plain: String::new(), runs: build_runs(ga, gb, false),
                             });
                         }
                     } else {
+                        let pdf_merged_soft = is_pdf_line && slice.contains('\n');
                         items.push(ParaDraw {
-                            start: p.start, end: p.end, para_start: p.start, is_focused: is_pf, is_heading: false,
+                            start: p.start, end: p.end, para_start: p.start, col_slot: col_of_byte(p.start),
+                            tr_after: if inline_bi { Some((p.start, p.end)) } else { None },
+                            src_para_text: if pdf_merged_soft { crate::pdf_reflow::normalize_soft_wrap_display(&slice) } else { slice.clone() },
+                            is_focused: is_pf, is_heading: false,
                             font_size: fs, line_height: lh, pt: base_pt, pb: base_pb,
-                            plain: String::new(), runs: build_runs(p.start, p.end),
+                            plain: String::new(), runs: build_runs(p.start, p.end, pdf_merged_soft),
                         });
                     }
                 }
             }
         }
 
-        let (cw, _) = self.epub_page_metrics();
-        let card_w = (cw + 72.0).clamp(420.0, 940.0);
-        let note_card_w = (card_w - 96.0).max(240.0);
+        let (cw, ch) = self.epub_page_metrics();
+        let is_two_col = crate::reading_focus::effective_read_layout_mode(self.settings.read_layout_mode, self.last_viewport.0, self.show_left, self.show_right, self.page_compare, self.settings.font_size) == 1;
+        let is_cont = crate::reading_focus::effective_read_layout_mode(self.settings.read_layout_mode, self.last_viewport.0, self.show_left, self.show_right, self.page_compare, self.settings.font_size) == 2;
+        let card_w = if is_two_col { cw * 2.0 + 28.0 + 48.0 } else { cw + 48.0 };
+        // 纸卡绘制高度始终按舞台满高度铺满（与内联双语的翻译分页内容预算解耦，绝不把纸卡变矮）
+        let banner_res_c = if self.update_state.kind != crate::updater::UpdateUiKind::Hidden { 48.0 } else { 0.0 };
+        let card_h = if is_two_col { ch + 48.0 } else { (self.last_viewport.1 - 148.0 - banner_res_c - 20.0).max(260.0) };
 
-        ui.row().w_fill().justify_center().py(12.0).px(24.0).children(|ui| {
-            ui.column().w(card_w).bg(paper.paper_bg()).rounded(12.0).px(36.0).py(28.0).children(|ui| {
+        // 各栏段落原文集合（脚注匹配按该栏内文本找 [n] 注释条目，窄栏下也不会漏）
+        let make_col_texts = |slot: usize| -> Vec<String> {
+            paras.iter().filter(|p| {
+                let s_slot = self.view_columns.iter().find(|(_, s, e, _)| p.start >= *s && p.start < *e).map(|x| x.3).unwrap_or(0);
+                s_slot == slot
+            }).map(|p| snap_text.get(p.start..p.end).unwrap_or("").to_string()).collect()
+        };
+        let texts_0 = make_col_texts(0);
+        let texts_1 = if is_two_col { make_col_texts(1) } else { Vec::new() };
+
+        let mut clicked_para_any = false;
+
+        // 外层统一留白行：单页模式下点击纸面最左/最右 8% 边沿空白直接翻页（未点中文字句子才生效）
+        let (_, outer_resp) = ui.row().w_fill().justify_center().py(10.0).px(16.0).children_with_response(|ui| {
+            let render_card_body = |ui: &mut Ui<'_>| {
                 if items.is_empty() {
                     ui.text("本页暂无可显示文字").text_size(fs).text_color(muted_fg);
                 }
-                for item in items {
-                    if item.is_heading {
-                        let h_fg = if focus_mode == 1 && !item.is_focused { fg.alpha(0.35) } else { fg };
-                        let reveal = self.reveal_para_start == Some(item.start);
-                        let (_, r) = ui.column().w_fill().pt(item.pt).pb(item.pb).children_with_response(|ui| {
-                            ui.text(&item.plain).font_bold().text_size(item.font_size).line_height(item.line_height).text_color(h_fg).w_fill();
+                if is_two_col {
+                    // 双栏：左栏为当前页、右栏为下一页，中缝留呼吸间隔
+                    ui.row().w(card_w - 48.0).h(ch).gap(28.0).children(|ui| {
+                        ui.column().w(cw).h(ch).children(|ui| {
+                            clicked_para_any |= self.draw_para_items_loop(ui, items.clone(), 0, cw, &texts_0);
                         });
-                        if reveal {
-                            ui.scroll_into_view(&r);
-                            self.reveal_para_start = None;
-                        }
-                    } else {
-                        let pfs = item.font_size;
-                        let plh = item.line_height;
-                        let runs = item.runs;
-                        let reveal = self.reveal_para_start == Some(item.start);
-                        // 周边淡化：非聚焦段文字淡灰，当前聚焦段深黑清晰；背景高亮：当前段一层柔和底框
-                        let run_fg = if focus_mode == 1 && !item.is_focused { fg.alpha(0.38) } else { fg };
-                        let wrap_bg = if focus_mode == 2 && item.is_focused { paper.active_sentence_bg() } else { paper.paper_bg().alpha(0.0) };
-                        let pstart = item.para_start;
-                        let is_sel_item = self.selected_range.map(|(s, _)| s >= item.start && s < item.end).unwrap_or(false);
+                        ui.column().w(cw).h(ch).children(|ui| {
+                            clicked_para_any |= self.draw_para_items_loop(ui, items.clone(), 1, cw, &texts_1);
+                        });
+                    });
+                } else {
+                    self.draw_para_items_loop(ui, items, 0, cw, &texts_0);
+                }
+            };
 
-                        let (clicked_key, r) = ui.column().w_fill().bg(wrap_bg).rounded(8).pt(item.pt).pb(item.pb).children_with_response(|ui| {
-                            ui.rich_text::<usize>(move |t| {
-                                for (piece, key, bg_opt) in runs {
-                                    let mut run = t.link(piece, key).text_color(run_fg);
-                                    if let Some(bg) = bg_opt {
-                                        run = run.bg(bg);
-                                    }
-                                }
-                            })
-                            .text_size(pfs)
-                            .line_height(plh)
-                            .w_fill()
-                            .selectable()
-                            .clicked_key()
-                        });
-                        if reveal {
-                            ui.scroll_into_view(&r);
-                            self.reveal_para_start = None;
+            if is_cont {
+                // 连续滑动：纸卡自然高度，外层 ui.scroll() 顺势滚完整章（不固定高防裁切）
+                ui.column().w(card_w).bg(paper.paper_bg()).rounded(12.0).px(24.0).py(24.0).children(|ui| {
+                    render_card_body(ui);
+                });
+            } else {
+                ui.column().w(card_w).h(card_h).bg(paper.paper_bg()).rounded(12.0).px(24.0).py(24.0).children(|ui| {
+                    render_card_body(ui);
+                });
+            }
+        });
+
+        if outer_resp.clicked() && !clicked_para_any && !self.page_compare && !is_cont {
+            if let Some((px, _)) = ui.pointer() {
+                let rr = outer_resp.rect();
+                let span = rr.w.max(1.0);
+                let rel = (px - rr.x) / span;
+                if rel < 0.08 {
+                    self.go_step_prev();
+                } else if rel > 0.92 {
+                    self.go_step_next();
+                }
+            }
+        }
+        let _ = surf;
+    }
+
+    /// 共用段落渲染循环：栏位过滤、逐词高亮 runs、内联双语译文、选中工具条、注释/专注自动脚注预览；返回是否点中了文字句
+    fn draw_para_items_loop(&mut self, ui: &mut Ui<'_>, items: Vec<ParaDraw>, col_filter: usize, col_w: f32, para_texts: &[String]) -> bool {
+        let paper = self.settings.paper_theme;
+        let fg = paper.text_fg();
+        let muted_fg = paper.muted_fg();
+        let surf = ui.theme().surface;
+        let focus_mode = self.settings.focus_mode;
+        let note_card_w = (col_w - 8.0).max(180.0);
+        let mut clicked_any = false;
+
+        for item in items.into_iter().filter(|it| it.col_slot == col_filter) {
+            if item.is_heading {
+                let h_fg = if focus_mode == 1 && !item.is_focused { fg.alpha(0.35) } else { fg };
+                let reveal = self.reveal_para_start == Some(item.start);
+                let (_, r) = ui.column().w(col_w).pt(item.pt).pb(item.pb).children_with_response(|ui| {
+                    ui.text(&item.plain).font_bold().text_size(item.font_size).line_height(item.line_height).text_color(h_fg).w(col_w);
+                });
+                if reveal {
+                    ui.scroll_into_view(&r);
+                    self.reveal_para_start = None;
+                }
+                continue;
+            }
+
+            let pfs = item.font_size;
+            let plh = item.line_height;
+            let runs = item.runs.clone();
+            let reveal = self.reveal_para_start == Some(item.start);
+            let run_fg = if focus_mode == 1 && !item.is_focused { fg.alpha(0.38) } else { fg };
+            let wrap_bg = if focus_mode == 2 && item.is_focused { paper.active_sentence_bg() } else { paper.paper_bg().alpha(0.0) };
+            let pstart = item.para_start;
+            let is_sel_item = self.selected_range.map(|(s, _)| s >= item.start && s < item.end).unwrap_or(false);
+
+            let (clicked_key, r) = ui.column().w(col_w).bg(wrap_bg).rounded(8).pt(item.pt).pb(item.pb).children_with_response(|ui| {
+                ui.rich_text::<usize>(move |t| {
+                    for (piece, key, bg_opt) in runs {
+                        let mut run = t.link(piece, key).text_color(run_fg);
+                        if let Some(bg) = bg_opt {
+                            run = run.bg(bg);
                         }
-                        if let Some(key_byte) = clicked_key {
-                            if let Some((s, e)) = self.sentence_bounds_containing(key_byte) {
-                                self.select_range(s, e);
+                    }
+                })
+                .text_size(pfs)
+                .line_height(plh)
+                .w(col_w)
+                .selectable()
+                .clicked_key()
+            });
+            if reveal {
+                ui.scroll_into_view(&r);
+                self.reveal_para_start = None;
+            }
+            if let Some(key_byte) = clicked_key {
+                clicked_any = true;
+                if let Some((s, e)) = self.sentence_bounds_containing(key_byte) {
+                    self.select_range(s, e);
+                }
+            }
+
+            // 内联双语：段下紧跟该段译文（小号柔和色，原文字号与层级清晰分开；复用现成自动预取缓存）
+            if self.settings.inline_bilingual {
+                if let Some((ts, te)) = item.tr_after {
+                    let tk = crate::state::TransKey { target_lang: self.settings.translate.target_lang.clone(), page: self.page_index, start: ts, end: te };
+                    let tr_pair = self.tr_results.get(&tk).cloned();
+                    let tr_pend = self.is_translating_key(&tk);
+                    let mut retry_inline = false;
+                    ui.column().w(col_w).pt(1.0).pb(4.0).children(|ui| {
+                        if let Some(pair) = &tr_pair {
+                            if pair.error.is_none() && !pair.translated.is_empty() {
+                                ui.text(&pair.translated).text_size((pfs - 2.0).max(11.0)).line_height((plh * 0.9).max(17.0)).text_color(fg.alpha(0.72)).w(col_w);
+                            } else if pair.error.is_some() {
+                                ui.row().gap(6.0).items_center().children(|ui| {
+                                    ui.text("这段译文没出来").text_size(11).text_color(muted_fg);
+                                    if ui.button("重试").outline().small().clicked() {
+                                        retry_inline = true;
+                                    }
+                                });
                             }
+                        } else if tr_pend {
+                            ui.text("译文生成中…").text_size(11).text_color(muted_fg).w(col_w);
                         }
+                    });
+                    if retry_inline {
+                        self.retry_parallel_key(&tk);
+                    }
+                }
+            }
 
-                        // 选中段轻工具条（普通小按钮）+ 就地脚注预览白卡
-                        if is_sel_item {
-                            let split_on = self.sentence_split_paras.contains(&pstart);
-                            ui.row().w_fill().gap(6.0).items_center().pb(6.0).children(|ui| {
-                                if ui.button("译这句").outline().small().clicked() {
-                                    self.translate_current_focus_sentence();
-                                }
-                                if ui.button("朗读此句").outline().small().clicked() {
-                                    self.start_reading_selected();
-                                }
-                                let split_lbl = if split_on { "合并段落" } else { "一句一行" };
-                                if ui.button(split_lbl).outline().small().clicked() {
-                                    if split_on {
-                                        self.sentence_split_paras.remove(&pstart);
-                                    } else {
-                                        self.sentence_split_paras.insert(pstart);
-                                    }
-                                }
+            // 选中段轻工具条 + 就地译文小卡 + 脚注预览；专注模式下聚焦段自动展开引用脚注（无需鼠标点选）
+            let src_txt = item.src_para_text.clone();
+            let sel_notes = if is_sel_item { crate::reading_focus::find_reference_notes(para_texts, &src_txt) } else { Vec::new() };
+            let auto_notes = if !is_sel_item && focus_mode > 0 && item.is_focused {
+                crate::reading_focus::find_reference_notes(para_texts, &src_txt)
+            } else { Vec::new() };
+
+            if is_sel_item {
+                let split_on = self.sentence_split_paras.contains(&pstart);
+                ui.row().w(col_w).gap(6.0).items_center().pb(6.0).children(|ui| {
+                    if ui.button("译这句").primary().small().tooltip("在本句下方直接显示译文；按 Esc 收起").clicked() {
+                        self.translate_selected_inline();
+                    }
+                    if ui.button("朗读此句").outline().small().clicked() {
+                        self.start_reading_selected();
+                    }
+                    let split_lbl = if split_on { "合并段落" } else { "一句一行" };
+                    if ui.button(split_lbl).outline().small().clicked() {
+                        if split_on {
+                            self.sentence_split_paras.remove(&pstart);
+                        } else {
+                            self.sentence_split_paras.insert(pstart);
+                        }
+                    }
+                });
+
+                let sel_rng = self.selected_range.unwrap_or((0, 0));
+                let sel_pair = self.tr_results.iter().find(|(k, _)| {
+                    k.page == self.page_index && sel_rng.0 < k.end && k.start < sel_rng.1
+                }).map(|(k, p)| (k.clone(), p.clone()));
+                let sel_pending = self.tr_pending.values().any(|k| {
+                    k.page == self.page_index && sel_rng.0 < k.end && k.start < sel_rng.1
+                });
+                if sel_pair.is_some() || sel_pending {
+                    ui.column().w(note_card_w).bg(surf).rounded(10).p(10).gap(6).mb(8.0).children(|ui| {
+                        ui.row().w(note_card_w - 20.0).items_center().justify_between().children(|ui| {
+                            ui.text("译文").font_medium().text_size(12).text_color(muted_fg);
+                            if ui.button("收起").ghost().small().clicked() {
+                                self.selected_range = None;
+                            }
+                        });
+                        if sel_pending {
+                            ui.row().gap(6.0).items_center().children(|ui| {
+                                ui.spinner();
+                                ui.text("正在翻译…").text_size(13).text_color(muted_fg);
                             });
-
-                            let sel_text = self.selected_text().unwrap_or_default();
-                            let notes = crate::reading_focus::find_reference_notes(&page_para_texts, &sel_text);
-                            if !notes.is_empty() {
-                                ui.column().w(note_card_w).bg(surf).rounded(10).p(10).gap(6).mb(8.0).children(|ui| {
-                                    ui.row().w(note_card_w - 20.0).items_center().justify_between().children(|ui| {
-                                        ui.text("注释").font_medium().text_size(12).text_color(muted_fg);
-                                        if ui.button("关闭").ghost().small().clicked() {
-                                            self.selected_range = None;
-                                        }
-                                    });
-                                    for (mk, body) in notes {
-                                        ui.text(format!("{mk}  {body}")).text_size(13).line_height(20).text_color(fg).w(note_card_w - 20.0);
+                        } else if let Some((tk, pair)) = &sel_pair {
+                            if let Some(err) = &pair.error {
+                                ui.text(crate::reading_focus::friendly_translate_error(err)).text_size(13).line_height(20).text_color(fg).w(note_card_w - 20.0);
+                                if ui.button("重试").outline().small().clicked() {
+                                    self.tr_results.remove(tk);
+                                    self.translate_selected_inline();
+                                }
+                            } else {
+                                ui.text(&pair.translated).text_size(14).line_height(22).text_color(fg).w(note_card_w - 20.0);
+                                let tr_txt = pair.translated.clone();
+                                ui.row().gap(8.0).children(|ui| {
+                                    if ui.button("朗读译文").outline().small().clicked() {
+                                        self.speak_translated_text(&tr_txt);
+                                    }
+                                    if ui.button("复制译文").outline().small().clicked() {
+                                        ui.copy_text(&tr_txt);
+                                        self.toast("已复制译文");
+                                    }
+                                    if ui.button("重译").outline().small().clicked() {
+                                        self.tr_results.remove(tk);
+                                        self.translate_selected_inline();
                                     }
                                 });
                             }
                         }
-                    }
+                    });
                 }
-            });
-        });
+            }
+
+            let notes_to_show = if is_sel_item { sel_notes } else { auto_notes };
+            if !notes_to_show.is_empty() {
+                ui.column().w(note_card_w).bg(surf).rounded(10).p(10).gap(6).mb(8.0).children(|ui| {
+                    ui.row().w(note_card_w - 20.0).items_center().justify_between().children(|ui| {
+                        ui.text(if is_sel_item { "注释" } else { "脚注预览 · 随聚焦段自动更新" }).font_medium().text_size(11).text_color(muted_fg);
+                        if is_sel_item && ui.button("关闭").ghost().small().clicked() {
+                            self.selected_range = None;
+                        }
+                    });
+                    for (mk, body) in notes_to_show {
+                        let tag_txt = mk.clone();
+                        let body_txt = body.clone();
+                        ui.row().w(note_card_w - 20.0).gap(6.0).items_center().children(|ui| {
+                            ui.text(&tag_txt).text_size(12).font_bold().text_color(Color::hex(0x2563EB)).w(28.0);
+                            ui.text(&body_txt).text_size(12).line_height(19).text_color(fg).w(note_card_w - 20.0 - 34.0);
+                        });
+                    }
+                });
+            }
+        }
+        clicked_any
     }
 
     fn draw_parallel_compare(&mut self, ui: &mut Ui<'_>) {
@@ -693,18 +917,18 @@ impl ReaderApp {
         let pc = self.page_count();
         let tts_active = self.tts_snap.active;
         let tts_paused = self.tts_snap.paused;
+        let playing_now = tts_active && !tts_paused;
 
-        let play_label = if tts_active && !tts_paused {
+        let play_label = if playing_now {
             "暂停"
-        } else if tts_active && tts_paused {
+        } else if tts_paused {
             "继续"
+        } else if !self.page_compare && self.settings.read_layout_mode == 2 {
+            "朗读本章"
         } else {
             "朗读本页"
         };
-        let play_icon = if tts_active && !tts_paused { IconName::Pause } else { IconName::Play };
-
-        // 状态文字与灯色
-        let playing_now = tts_active && !tts_paused;
+        let play_icon = if playing_now { IconName::Pause } else { IconName::Play };
         let dot_col = if playing_now {
             Color::hex(0x22C55E)
         } else if tts_paused {
@@ -712,22 +936,28 @@ impl ReaderApp {
         } else {
             ui.theme().muted_foreground
         };
+        let preparing_sound = playing_now && (
+            self.edge.as_ref().map(|e| e.is_synthesizing_pending()).unwrap_or(false)
+            || (!self.active_tts_is_edge && self.tts_snap.active_seg.is_none() && self.tts_snap.started_count == 0)
+        );
         let status_text = if let Some(pl) = &self.preview_label {
             if tts_active { format!("{pl}…") } else { format!("{pl}完成") }
+        } else if preparing_sound {
+            "正在准备声音…".to_string()
         } else if playing_now {
-            format!("朗读中 · {}", self.companion_focus().0)
+            format!("正在朗读 · {}", self.companion_focus().0)
         } else if tts_paused {
             "已暂停".to_string()
         } else if self.last_page_read_finished {
-            if page + 1 >= pc { "全书朗读完成".to_string() } else { "本页朗读完成".to_string() }
+            if page + 1 >= pc { "全书已读完".to_string() } else { "本页已读完".to_string() }
         } else if self.pending_read_after_ocr_page.is_some() || (self.ocr_working && self.page_segments.is_empty()) {
-            "扫描文字识别中…".to_string()
+            "正在识别扫描文字…".to_string()
         } else {
-            "空闲 · 点句子可选中".to_string()
+            "空闲".to_string()
         };
 
         let total_trans_segs = self.trans_speak_map.len();
-        let seg_progress = if total_trans_segs > 0 && self.tts_snap.active {
+        let seg_progress = if total_trans_segs > 0 && tts_active {
             let cur_seg = self.tts_snap.seg_global_range.unwrap_or((0, 0));
             let idx = self.trans_speak_map.iter().position(|m| {
                 m.global_range.0 < cur_seg.1 && cur_seg.0 < m.global_range.1
@@ -743,47 +973,61 @@ impl ReaderApp {
             }
         };
 
-        let has_selection = self.selected_range.is_some();
         let mut speed_idx = self.settings.speed_idx.min(SPEED_OPTIONS.len() - 1);
         let speed_opts: Vec<(usize, &str)> = (0..SPEED_OPTIONS.len()).map(|i| (i, SPEED_OPTIONS[i].1)).collect();
         let mut auto_next = self.settings.auto_next_page;
 
-        ui.row().w_fill().h(64.0).bg(surf).px(16.0).items_center().justify_between().gap(14.0).children(|ui| {
+        ui.row().w_fill().h(64.0).bg(surf).px(16.0).items_center().justify_between().gap(12.0).children(|ui| {
+            // 左：唯一翻页组 + 朗读主控（翻页不在副栏重复出现）
             ui.row().items_center().gap(8.0).children(|ui| {
-                if ui.button("上一页").outline().small().icon(IconName::ChevronLeft).disabled(page == 0).clicked() {
-                    self.go_to_page(page.saturating_sub(1), false);
+                let (prev_lbl, next_lbl) = self.page_turn_labels();
+                let prev_dis = if prev_lbl == "上一章" { false } else { page == 0 };
+                let next_dis = if next_lbl == "下一章" { false } else { page + 1 >= pc };
+                let prev_r = ui.button(prev_lbl).outline().small().icon(IconName::ChevronLeft).disabled(prev_dis).response();
+                ui.tooltip(&prev_r, format!("{prev_lbl}（快捷键 ←；点纸面左右边沿也可翻页）"));
+                if prev_r.clicked() {
+                    self.go_step_prev();
                 }
-                if ui.button(play_label).primary().icon(play_icon).clicked() {
+                let play_r = ui.button(play_label).primary().icon(play_icon).response();
+                ui.tooltip(&play_r, "朗读本页 / 暂停 / 继续（快捷键 空格）");
+                if play_r.clicked() {
                     self.toggle_play_pause();
                 }
-                if ui.button("下一页").outline().small().icon_end(IconName::ChevronRight).disabled(page + 1 >= pc).clicked() {
-                    self.go_to_page((page + 1).min(pc.saturating_sub(1)), false);
+                let next_r = ui.button(next_lbl).outline().small().icon_end(IconName::ChevronRight).disabled(next_dis).response();
+                ui.tooltip(&next_r, format!("{next_lbl}（快捷键 →；阅读方式按 V 切换 分页/双栏/滑动）"));
+                if next_r.clicked() {
+                    self.go_step_next();
                 }
-                if ui.button("停止").ghost().small().disabled(!tts_active && !self.reading_session).clicked() {
-                    self.stop_reading();
+                if tts_active || self.reading_session {
+                    let stop_r = ui.button("停止").outline().small().response();
+                    ui.tooltip(&stop_r, "停止本次朗读");
+                    if stop_r.clicked() {
+                        self.stop_reading();
+                    }
                 }
             });
 
-            ui.row().w_fill().items_center().gap(8.0).px(6.0).children(|ui| {
-                crate::ui_kit::dot(ui, dot_col);
-                ui.text(status_text).text_size(13).font_medium().muted();
+            // 中：状态灯 + 实时状态文字 + 段进度（处理中明确转圈与文案）
+            ui.row().w_fill().items_center().gap(6.0).px(4.0).children(|ui| {
+                if preparing_sound {
+                    ui.spinner();
+                } else {
+                    crate::ui_kit::dot(ui, dot_col);
+                }
+                ui.text(status_text).text_size(12).font_medium().muted().truncate();
                 if !seg_progress.is_empty() {
                     ui.text(seg_progress).text_size(12).muted();
                 }
             });
 
+            // 右：语速与连读（拨了立即生效；选中句朗读入口统一在正文选中工具条）
             ui.row().items_center().gap(10.0).children(|ui| {
-                if ui.button("从此句读").outline().small().disabled(!has_selection)
-                    .response().clicked()
-                {
-                    self.start_reading_selected();
-                }
                 let sr = ui.select(&mut speed_idx, &speed_opts).small().w(80.0).response();
-                ui.tooltip(&sr, "全局朗读倍速");
+                ui.tooltip(&sr, "朗读倍速（切换后从当前句接着读）");
                 if sr.changed() {
                     self.settings.speed_idx = speed_idx;
                     self.save_settings_now();
-                    if self.reading_session && self.tts_snap.active {
+                    if self.reading_session && tts_active {
                         let off = self.tts_snap.seg_global_range.map(|(s, _)| s);
                         self.start_reading_from(off);
                     }

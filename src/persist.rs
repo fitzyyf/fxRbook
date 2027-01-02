@@ -53,6 +53,18 @@ pub struct Settings {
     pub focus_mode: u8, // 0=关闭，1=周边淡化，2=背景高亮
     #[serde(default)]
     pub library_list_view: bool,
+    #[serde(default)]
+    pub recent_searches: Vec<String>,
+    #[serde(default = "default_ad_filter_on")]
+    pub ad_filter_enabled: bool,
+    #[serde(default)]
+    pub ad_custom_words: Vec<String>,
+    #[serde(default)]
+    pub read_layout_mode: u8,
+    #[serde(default)]
+    pub inline_bilingual: bool,
+    #[serde(default = "default_ad_filter_on")]
+    pub pdf_reflow: bool,
 }
 
 fn default_font_size() -> f32 {
@@ -76,6 +88,8 @@ pub const SPEED_OPTIONS: [(f32, &str); 5] = [
     (2.0, "2.0×"),
 ];
 
+fn default_ad_filter_on() -> bool { true }
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -94,6 +108,12 @@ impl Default for Settings {
             update_include_preview: false,
             focus_mode: 0,
             library_list_view: false,
+            recent_searches: Vec::new(),
+            ad_filter_enabled: true,
+            ad_custom_words: Vec::new(),
+            read_layout_mode: 0,
+            inline_bilingual: false,
+            pdf_reflow: true,
         }
     }
 }

@@ -279,7 +279,7 @@ fn ui_parallel_compare_left_source_right_translation_and_click_highlight() {
     let panel_left_x = {
         let tree = h.ctx.accessibility();
         tree.nodes.iter().find_map(|(_, n)| {
-            let is_it = n.label().map(|l| l.contains("翻译引擎")).unwrap_or(false) || n.value().map(|v| v.contains("翻译引擎")).unwrap_or(false);
+            let is_it = n.label().map(|l| l.contains("翻译服务")).unwrap_or(false) || n.value().map(|v| v.contains("翻译服务")).unwrap_or(false);
             if is_it { n.bounds().map(|b| b.x0) } else { None }
         }).expect("找到右侧翻译引擎标签矩形")
     };
@@ -303,7 +303,7 @@ fn ui_parallel_compare_left_source_right_translation_and_click_highlight() {
     assert_eq!(app.focus_trans_key.as_ref().map(|k| (k.start, k.end)), Some((key0.start, key0.end)), "右侧译文聚焦卡同步该段");
 
     // 5) 点退出对照恢复普通正文流
-    assert!(h.click_label(&mut app, "退出对照", true), "应能点击退出对照");
+    assert!(h.click_label(&mut app, "原文", true), "点击三态分段「原文」应退出左右对照");
     assert!(!app.page_compare, "退出对照后 page_compare 应为 false");
 
     stop.store(true, std::sync::atomic::Ordering::Relaxed);

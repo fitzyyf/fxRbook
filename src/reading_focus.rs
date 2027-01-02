@@ -365,3 +365,76 @@ pub fn pdf_render_width(disp_w: f32, quiet: bool) -> u32 {
         (((raw + 95) / 96) * 96).max(96)
     }
 }
+
+
+/// 防错设计：翻译发出前先校验自定义接口必填项是否已填，返回给用户明确去哪一栏补填的人话提示
+pub fn validate_translate_ready(is_custom_engine: bool, base_url: &str, model: &str) -> Result<(), String> {
+    if !is_custom_engine {
+        return Ok(());
+    }
+    if base_url.trim().is_empty() {
+        return Err("还没填写翻译接口地址，请到「设置 → 翻译」填写接口地址".to_string());
+    }
+    if model.trim().is_empty() {
+        return Err("还没填写翻译模型名称，请到「设置 → 翻译」填写模型名称".to_string());
+    }
+    Ok(())
+}
+
+/// 把底层英文/技术报错翻译成人话「具体原因 + 下一步怎么做」，帮助用户识别并恢复错误
+pub fn friendly_translate_error(raw: &str) -> String {
+    let low = raw.to_lowercase();
+    if low.contains("timed out") || low.contains("timeout") || raw.contains("超时") {
+        "网络连接超时：请检查网络或代理设置，然后点「重试」。".to_string()
+    } else if low.contains("401") || low.contains("403") || low.contains("unauthorized") || low.contains("api key") || low.contains("api_key") || raw.contains("密钥") {
+        "密钥无效或未填写：请到「设置 → 翻译」检查 API Key 后点「重试」。".to_string()
+    } else if low.contains("url") || low.contains("dns") || raw.contains("接口地址") || raw.contains("域名") {
+        "接口地址有误或无法连接：请到「设置 → 翻译」核对「接口地址」。".to_string()
+    } else if low.contains("429") || low.contains("rate limit") || raw.contains("额度") || raw.contains("频繁") {
+        "请求太频繁或额度不足：稍等十几秒再点「重试」。".to_string()
+    } else if low.contains("connection") || low.contains("网络") || low.contains("connect") {
+        "连不上翻译服务：请检查网络或代理，或在「设置 → 翻译」切回「免配置在线」。".to_string()
+    } else {
+        format!("翻译没成功（{}）：点「重试」再试一次，或在「设置 → 翻译」切换免配置在线。", crate::ui_kit::truncate_chars(raw, 40))
+    }
+}
+
+#[cfg(test)]
+mod translate_guard_tests {
+    use super::{friendly_translate_error, validate_translate_ready};
+
+    #[test]
+    fn translate_ready_precheck_catches_missing_custom_fields() {
+        assert!(validate_translate_ready(false, "", "").is_ok(), "免配置在线无需接口配置");
+        assert!(validate_translate_ready(true, "", "gpt-4o").unwrap_err().contains("接口地址"));
+        assert!(validate_translate_ready(true, "http://localhost:11434/v1", " ").unwrap_err().contains("模型"));
+        assert!(validate_translate_ready(true, "http://localhost:11434/v1", "qwen").is_ok());
+    }
+
+    #[test]
+    fn friendly_errors_explain_cause_and_action() {
+        assert!(friendly_translate_error("request timed out").contains("重试"));
+        assert!(friendly_translate_error("HTTP 401 Unauthorized").contains("API Key"));
+        assert!(friendly_translate_error("429 Too Many Requests").contains("稍等"));
+    }
+}
+
+
+/// 有效阅读方式（0 分页 / 1 双栏 / 2 连续滑动）：Torto ADR 不变量——双页最小列宽不足时自动退化单栏。
+/// 绘制、分页宽度、翻页步长、底栏按钮文案全部调用同一个函数，保证窄窗口下绝不出半步不一致。
+pub fn effective_read_layout_mode(setting_mode: u8, viewport_w: f32, show_left: bool, show_right: bool, page_compare: bool, font_size: f32) -> u8 {
+    let m = setting_mode.min(2);
+    if page_compare {
+        return 0;
+    }
+    if m != 1 {
+        return m;
+    }
+    let left_w = if show_left { 240.0 } else { 0.0 };
+    let right_w = if show_right { 348.0 } else { 0.0 };
+    let stage_w = (viewport_w - left_w - right_w).max(320.0);
+    let max_col = (font_size * 38.0).clamp(300.0, 640.0);
+    let col_cw = (((stage_w - 80.0) - 24.0) / 2.0).min(max_col);
+    // 每栏不足 300pt（约 16 个 18pt 汉字）时双栏太挤，自动退回单栏
+    if col_cw < 300.0 { 0 } else { 1 }
+}

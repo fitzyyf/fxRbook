@@ -3,6 +3,9 @@
 
 use crate::model::{BlockKind, Chapter};
 
+#[cfg(test)]
+const NO_LINE_START: &str = "，。！？；：、）」』”’》】…—";
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct PageSpan {
     pub block_index: usize,
@@ -17,7 +20,10 @@ pub struct EpubPage {
     pub spans: Vec<PageSpan>,
 }
 
-const NO_LINE_START: &str = "，。！？；：、）」』”’》】…—";
+
+pub fn char_width_pub(c: char, font_size: f32) -> f32 {
+    char_width(c, font_size)
+}
 
 fn char_width(c: char, font_size: f32) -> f32 {
     let u = c as u32;
@@ -50,73 +56,9 @@ fn block_style(kind: &BlockKind) -> LayoutStyle {
 
 /// 将一段文本拆成按宽度折好的行，每行是原串的字节范围 (start, end)（不丢字符，行间换行不算原文内容，
 /// 因此折行在词间空格处断开时把空格留在上一行末尾或下一行开头均可——这里保留在原字节内，渲染时用 clean 或直接显示）。
-fn wrap_line_ranges(text: &str, font_size: f32, max_width: f32) -> Vec<(usize, usize)> {
-    if text.is_empty() {
-        return Vec::new();
-    }
-    let chars: Vec<(usize, char)> = text.char_indices().collect();
-    let n = chars.len();
-    let mut lines = Vec::new();
-    let mut pos = 0usize;
-
-    while pos < n {
-        let line_start = pos;
-        let mut width = 0.0f32;
-        let mut i = pos;
-        let mut last_space_after: Option<usize> = None;
-        let mut next_pos: Option<usize> = None;
-        let mut hard_end_b: usize = chars[line_start].0;
-
-        while i < n {
-            let ch = chars[i].1;
-            if ch == '\n' {
-                hard_end_b = chars[i].0;
-                next_pos = Some(i + 1);
-                break;
-            }
-            let cw = char_width(ch, font_size);
-            if width + cw > max_width && i > line_start {
-                if NO_LINE_START.contains(ch) && (ch as u32) >= 0x3000 {
-                    // 避头标点并入上一行末尾
-                    hard_end_b = chars[i].0 + ch.len_utf8();
-                    next_pos = Some(i + 1);
-                    break;
-                }
-                if last_space_after.is_some() && chars[line_start..i].iter().any(|(_, c)| c.is_ascii_alphabetic()) {
-                    let sp = last_space_after.unwrap();
-                    hard_end_b = chars[sp - 1].0 + chars[sp - 1].1.len_utf8();
-                    next_pos = Some(sp);
-                    break;
-                }
-                hard_end_b = chars[i].0;
-                next_pos = Some(i);
-                break;
-            }
-            width += cw;
-            if ch == ' ' {
-                last_space_after = Some(i + 1);
-            }
-            i += 1;
-        }
-
-        match next_pos {
-            Some(np) => {
-                let sb = chars[line_start].0;
-                if hard_end_b > sb {
-                    lines.push((sb, hard_end_b));
-                }
-                pos = np.max(line_start + 1).min(n);
-            }
-            None => {
-                let sb = chars[line_start].0;
-                if text.len() > sb {
-                    lines.push((sb, text.len()));
-                }
-                pos = n;
-            }
-        }
-    }
-    lines
+pub fn wrap_line_ranges(text: &str, font_size: f32, max_width: f32) -> Vec<(usize, usize)> {
+    // 用真字体 CoreText 实测字宽二分断行（替代手估 char_width 累加），中英文混排页边界与实际绘制宽度一致
+    crate::text_metrics::wrap_ranges_with_measure(text, max_width, &|s| crate::text_metrics::measure_width(s, font_size))
 }
 
 pub fn paginate_chapters(
@@ -386,3 +328,4 @@ mod tests {
         assert!(!pages.is_empty());
     }
 }
+

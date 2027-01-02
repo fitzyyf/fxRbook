@@ -2,6 +2,9 @@ pub mod model;
 pub mod casting;
 pub mod epub;
 pub mod paginate;
+pub mod text_metrics;
+pub mod pdf_reflow;
+pub mod pdf_prerender_bg;
 pub mod translate;
 pub mod samples;
 pub mod persist;
@@ -12,6 +15,7 @@ pub mod theme;
 
 #[cfg(target_os = "macos")]
 pub mod pdf_engine;
+pub mod ad_clean;
 pub mod book_session;
 pub mod tts;
 pub mod state;
@@ -71,3 +75,15 @@ mod ui_style_tests;
 
 #[cfg(test)]
 mod borrowed_design_tests;
+
+#[cfg(test)]
+mod ui_heuristics_tests;
+
+#[cfg(test)]
+mod ad_clean_tests;
+
+#[cfg(test)]
+mod reading_experience_tests;
+
+#[cfg(test)]
+mod tech_borrow_tests;

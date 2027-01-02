@@ -24,7 +24,7 @@ fn ui_icloud_enable_external_update_and_disable_migrate_back() {
     st.updated_apple_ts = crate::external_sync::now_unix_ts();
     crate::external_sync::save_store(&local, &st).unwrap();
 
-    let mut h = HeadlessUi::new(1360.0, 880.0, 1.0);
+    let mut h = HeadlessUi::new(1360.0, 1080.0, 1.0);
     h.step(&mut app, 4, 20);
     assert!(h.click_label(&mut app, "设置", true));
     h.step(&mut app, 5, 20);
@@ -46,10 +46,11 @@ fn ui_icloud_enable_external_update_and_disable_migrate_back() {
     };
     let snap = h.target.snapshot();
     let sx = snap.width as f64 / 1360.0;
-    let sy = snap.height as f64 / 880.0;
+    let sy = snap.height as f64 / 1080.0;
+    let (sw_px, sh_px) = (snap.width as usize, snap.height as usize);
     let mut dark = 0u32;
-    for y in (lbl_rect.y0 * sy) as usize..(lbl_rect.y1 * sy) as usize {
-        for x in (lbl_rect.x0 * sx) as usize..(lbl_rect.x1 * sx) as usize {
+    for y in ((lbl_rect.y0 * sy) as usize).min(sh_px)..((lbl_rect.y1 * sy) as usize).min(sh_px) {
+        for x in ((lbl_rect.x0 * sx) as usize).min(sw_px)..((lbl_rect.x1 * sx) as usize).min(sw_px) {
             if ((snap.pixels[y * snap.width as usize + x] >> 16) & 0xFF) < 150 {
                 dark += 1;
             }

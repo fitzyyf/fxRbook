@@ -36,11 +36,22 @@ pub struct PageSnapshot {
 
 struct EpubInner {
     book: crate::epub::EpubBook,
+    raw_chapters: Vec<crate::model::Chapter>,
     pages: Vec<EpubPage>,
     layout_key: (i32, i32, i32, i32),
+    last_box: (f32, f32, f32, f32), // (font_size, line_ratio, content_w, content_h)
+    ad_enabled: bool,
+    ad_custom_words: Vec<String>,
+    ad_filtered_items: Vec<crate::ad_clean::FilteredAdItem>,
 }
 
 struct PdfInner {
+    pdf_reflow: bool,
+    ad_enabled: bool,
+    ad_custom_words: Vec<String>,
+    ad_scanned_pages: std::collections::HashSet<usize>,
+    ad_total_removed: usize,
+    ad_samples: Vec<crate::ad_clean::FilteredAdItem>,
     engine: PdfEngine,
     native_texts: HashMap<usize, String>,
     ocr_texts: HashMap<usize, String>,
@@ -68,7 +79,11 @@ impl BookSession {
         let fmt = BookFormat::from_path(path).ok_or_else(|| "只支持 PDF 或 EPUB 文件".to_string())?;
         match fmt {
             BookFormat::Epub => {
-                let book = crate::epub::open_epub(path)?;
+                let mut book = crate::epub::open_epub(path)?;
+                let raw_chapters = book.chapters.clone();
+                // 默认开启保守广告过滤（可用 set_ad_filter 按用户设置覆写；从 raw_chapters 重算无损可逆）
+                let (cleaned_ch, ad_items) = crate::ad_clean::clean_epub_chapters(&raw_chapters, true, &[]);
+                book.chapters = cleaned_ch;
                 let cover = decode_cover(book.cover_bytes.as_deref());
                 let layout_key = layout_key(font_size, line_ratio, 640.0, 780.0);
                 let (fs, lh) = epub_font_and_line(font_size, line_ratio);
@@ -82,7 +97,7 @@ impl BookSession {
                     language_hint: book.language.clone(),
                     toc,
                     cover,
-                    inner: Inner::Epub(EpubInner { book, pages: if pages.is_empty() { vec![EpubPage { chapter_index: 0, text: String::new(), spans: Vec::new() }] } else { pages }, layout_key }),
+                    inner: Inner::Epub(EpubInner { book, raw_chapters, pages: if pages.is_empty() { vec![EpubPage { chapter_index: 0, text: String::new(), spans: Vec::new() }] } else { pages }, layout_key, last_box: (font_size, line_ratio, 640.0, 780.0), ad_enabled: true, ad_custom_words: Vec::new(), ad_filtered_items: ad_items }),
                 })
             }
             BookFormat::Pdf => {
@@ -104,7 +119,7 @@ impl BookSession {
                     language_hint: String::new(),
                     toc,
                     cover,
-                    inner: Inner::Pdf(PdfInner { engine, native_texts: HashMap::new(), ocr_texts: HashMap::new(), cpui_cache: HashMap::new() }),
+                    inner: Inner::Pdf(PdfInner { pdf_reflow: true, ad_enabled: true, ad_custom_words: Vec::new(), ad_scanned_pages: std::collections::HashSet::new(), ad_total_removed: 0, ad_samples: Vec::new(), engine, native_texts: HashMap::new(), ocr_texts: HashMap::new(), cpui_cache: HashMap::new() }),
                 })
             }
         }
@@ -120,6 +135,7 @@ impl BookSession {
     /// 若 EPUB 版式参数变化则重排，返回 true。
     pub fn ensure_layout(&mut self, font_size: f32, line_ratio: f32, content_w: f32, content_h: f32) -> bool {
         if let Inner::Epub(e) = &mut self.inner {
+            e.last_box = (font_size, line_ratio, content_w, content_h);
             let key = layout_key(font_size, line_ratio, content_w, content_h);
             if e.layout_key != key {
                 let (fs, lh) = epub_font_and_line(font_size, line_ratio);
@@ -135,6 +151,79 @@ impl BookSession {
             }
         }
         false
+    }
+
+    /// 开关/修改广告过滤：从原始未清洗章节重算，立即重新分页并重建目录；关闭时 100% 恢复原块原文（不改磁盘文件）。
+    pub fn set_ad_filter(&mut self, enabled: bool, words: Vec<String>, font_size: f32, line_ratio: f32) {
+        match &mut self.inner {
+            Inner::Epub(e) => {
+                let (cleaned, report) = crate::ad_clean::clean_epub_chapters(&e.raw_chapters, enabled, &words);
+                e.book.chapters = cleaned;
+                e.ad_filtered_items = report;
+                e.ad_enabled = enabled;
+                e.ad_custom_words = words;
+                let (fw, fh, cw, ch) = (font_size, line_ratio, e.last_box.2, e.last_box.3);
+                e.last_box = (fw, fh, cw, ch);
+                let (fs, lh) = epub_font_and_line(fw, fh);
+                let new_pages = paginate::paginate_chapters(&e.book.chapters, cw, ch, fs, lh);
+                e.pages = if new_pages.is_empty() {
+                    vec![EpubPage { chapter_index: 0, text: String::new(), spans: Vec::new() }]
+                } else {
+                    new_pages
+                };
+                e.layout_key = layout_key(fw, fh, cw, ch);
+                self.toc = build_epub_toc(&e.book, &e.pages);
+            }
+            Inner::Pdf(p) => {
+                p.ad_enabled = enabled;
+                p.ad_custom_words = words;
+                p.ad_scanned_pages.clear();
+                p.ad_total_removed = 0;
+                p.ad_samples.clear();
+            }
+        }
+    }
+
+    pub fn set_pdf_reflow(&mut self, on: bool) {
+        if let Inner::Pdf(p) = &mut self.inner {
+            p.pdf_reflow = on;
+        }
+    }
+
+    pub fn pdf_bitmap_is_cached(&self, page_index: usize, target_w_px: u32) -> bool {
+        if let Inner::Pdf(p) = &self.inner {
+            let bucket_w = ((target_w_px.max(64) + 23) / 48) * 48;
+            p.cpui_cache.contains_key(&(page_index, bucket_w))
+        } else {
+            false
+        }
+    }
+
+    /// 主线程接收后台预渲染完成的位图写入缓存（LRU 上限扩至 12，优先保留当前页 ±3 邻域页）
+    pub fn insert_prerendered_pdf_bitmap(&mut self, page_index: usize, target_w_px: u32, bmp: cpui::Bitmap, anchor_page: usize) {
+        if let Inner::Pdf(p) = &mut self.inner {
+            let bucket_w = ((target_w_px.max(64) + 23) / 48) * 48;
+            p.cpui_cache.insert((page_index, bucket_w), bmp);
+            while p.cpui_cache.len() > 12 {
+                let victim = p.cpui_cache.keys().find(|(pg, w)| *w != bucket_w || (*pg as isize - anchor_page as isize).abs() > 3).copied()
+                    .or_else(|| p.cpui_cache.keys().next().copied());
+                if let Some(k) = victim { p.cpui_cache.remove(&k); } else { break; }
+            }
+        }
+    }
+
+    pub fn ad_filtered_count(&self) -> usize {
+        match &self.inner {
+            Inner::Epub(e) => if e.ad_enabled { e.ad_filtered_items.len() } else { 0 },
+            Inner::Pdf(p) => if p.ad_enabled { p.ad_total_removed } else { 0 },
+        }
+    }
+
+    pub fn ad_filtered_samples(&self) -> Vec<crate::ad_clean::FilteredAdItem> {
+        match &self.inner {
+            Inner::Epub(e) => e.ad_filtered_items.iter().take(120).cloned().collect(),
+            Inner::Pdf(p) => p.ad_samples.iter().take(120).cloned().collect(),
+        }
     }
 
     /// 当前页对应的阅读锚点 (chapter_index, block_index, block_byte_offset)；PDF 返回 (0, page_index, 0)。
@@ -171,6 +260,26 @@ impl BookSession {
                 .map(|t| t.chapter_index)
                 .unwrap_or(0),
         }
+    }
+
+    /// 当前页所在章的所有页码列表（EPUB 按章页连续；PDF 按目录段，未匹配目录也归一章）
+    pub fn pages_of_chapter(&self, page_index: usize) -> Vec<usize> {
+        let target = self.chapter_index_of_page(page_index);
+        (0..self.page_count()).filter(|&p| self.chapter_index_of_page(p) == target).collect()
+    }
+
+    /// 连续滑动「按章翻章」目标：(上一章起始页, 下一章起始页, 有上一章, 有下一章)
+    pub fn chapter_step_targets(&self, page_index: usize) -> (usize, usize, bool, bool) {
+        let pc = self.page_count();
+        if pc == 0 {
+            return (0, 0, false, false);
+        }
+        let cur_ch = self.chapter_index_of_page(page_index);
+        let prev_p = (0..page_index.min(pc)).rev().find(|&p| self.chapter_index_of_page(p) < cur_ch);
+        let next_p = ((page_index + 1)..pc).find(|&p| self.chapter_index_of_page(p) != cur_ch);
+        let prev_t = prev_p.and_then(|p| self.pages_of_chapter(p).into_iter().next()).unwrap_or(0);
+        let next_t = next_p.unwrap_or(pc.saturating_sub(1));
+        (prev_t, next_t, prev_p.is_some(), next_p.is_some())
     }
 
     pub fn chapter_title_of_page(&self, page_index: usize) -> String {
@@ -226,7 +335,7 @@ impl BookSession {
                     return Some(bmp.clone());
                 }
                 let made = p.engine.render_page(page_index, bucket_w).and_then(|bw| bw.into_cpui())?;
-                if p.cpui_cache.len() >= 4 {
+                if p.cpui_cache.len() >= 10 {
                     if let Some(k) = p.cpui_cache.keys().find(|k| k.0 != page_index).copied() {
                         p.cpui_cache.remove(&k);
                     } else if let Some(k) = p.cpui_cache.keys().find(|(_, w)| *w != bucket_w).copied() {
@@ -317,29 +426,100 @@ impl BookSession {
                     p.native_texts.insert(idx, t.clone());
                     t
                 };
-                let mut paras = Vec::new();
+                // PDF 文本模式滤广告：text 字节完全不动，只把广告行不放进 paras（绘制、选中与命中坐标保持原偏移）
+                let mut ad_spans: Vec<(usize, usize, String)> = Vec::new();
+                if p.ad_enabled {
+                    let nearby: Vec<String> = {
+                        let lo = idx.saturating_sub(2);
+                        let hi = (idx + 2).min(pc.saturating_sub(1));
+                        (lo..=hi).map(|pn| {
+                            if let Some(t) = p.native_texts.get(&pn) { t.clone() } else { p.engine.native_text(pn) }
+                        }).collect()
+                    };
+                    let nearby_refs: Vec<&str> = nearby.iter().map(String::as_str).collect();
+                    let mut ls = 0usize;
+                    for (off, ch) in text.char_indices() {
+                        let is_end = ch == '\n' || off + ch.len_utf8() == text.len();
+                        if is_end {
+                            let end_b = if ch == '\n' { off } else { off + ch.len_utf8() };
+                            let raw = &text[ls..end_b];
+                            let st = ls + (raw.len() - raw.trim_start().len());
+                            let en = ls + raw.trim_end().len();
+                            if en > st {
+                                let line_s = &text[st..en];
+                                let rep = if crate::ad_clean::is_bare_url_line(line_s) {
+                                    crate::ad_clean::count_pages_with_bare_url(&nearby_refs, line_s)
+                                } else { 0 };
+                                if let Some(reason) = crate::ad_clean::classify_ad_line(line_s, rep, &p.ad_custom_words) {
+                                    ad_spans.push((st, en, reason.to_string()));
+                                }
+                            }
+                            ls = off + ch.len_utf8();
+                        }
+                    }
+                    if p.ad_scanned_pages.insert(idx) {
+                        p.ad_total_removed += ad_spans.len();
+                        for (s, e, r) in &ad_spans {
+                            if p.ad_samples.len() < 300 {
+                                p.ad_samples.push(crate::ad_clean::FilteredAdItem {
+                                    where_label: format!("第 {} 页", idx + 1),
+                                    reason: r.clone(),
+                                    excerpt: text.get(*s..*e).unwrap_or("").chars().take(88).collect(),
+                                });
+                            }
+                        }
+                    }
+                }
+                let is_ad_line = |s: usize, e: usize| ad_spans.iter().any(|(as_, ae_, _)| *as_ == s && *ae_ == e);
+                // 1) 收集未命中广告过滤的原始行 (s, e, slice)
+                let mut kept_lines: Vec<(usize, usize, String)> = Vec::new();
                 let mut line_start = 0usize;
                 for (off, ch) in text.char_indices() {
                     if ch == '\n' {
                         let raw = &text[line_start..off];
-                        let trimmed_start = raw.len() - raw.trim_start().len();
-                        let trimmed_end = raw.trim_end().len();
-                        if trimmed_end > trimmed_start {
-                            let s = line_start + trimmed_start;
-                            let e = line_start + trimmed_end;
-                            paras.push(ParaSpan { start: s, end: e, kind: BlockKind::Paragraph, block_index: usize::MAX });
+                        let s = line_start + (raw.len() - raw.trim_start().len());
+                        let e = line_start + raw.trim_end().len();
+                        if e > s && !is_ad_line(s, e) {
+                            kept_lines.push((s, e, text.get(s..e).unwrap_or("").to_string()));
+                        } else if e > s {
+                            // 广告行插入分隔哨兵 (-1,-1) 阻断跨广告合并
+                            kept_lines.push((usize::MAX, usize::MAX, String::new()));
                         }
-                        line_start = off + 1;
+                        line_start = off + ch.len_utf8();
                     }
                 }
                 if line_start < text.len() {
                     let raw = &text[line_start..];
-                    let ts = raw.len() - raw.trim_start().len();
-                    let te = raw.trim_end().len();
-                    if te > ts {
-                        paras.push(ParaSpan { start: line_start + ts, end: line_start + te, kind: BlockKind::Paragraph, block_index: usize::MAX });
+                    let s = line_start + (raw.len() - raw.trim_start().len());
+                    let e = line_start + raw.trim_end().len();
+                    if e > s && !is_ad_line(s, e) {
+                        kept_lines.push((s, e, text.get(s..e).unwrap_or("").to_string()));
                     }
                 }
+                // 2) 广告哨兵把连续正文行切分为独立批次，逐批 reflow 合并 -> 区间绝不跨广告行
+                let mut paras = Vec::new();
+                let mut batch: Vec<(usize, usize, String)> = Vec::new();
+                let flush_batch = |batch: &mut Vec<(usize, usize, String)>, paras: &mut Vec<ParaSpan>, do_reflow: bool| {
+                    if batch.is_empty() { return; }
+                    if do_reflow {
+                        for (s, e) in crate::pdf_reflow::merge_pdf_line_spans(batch) {
+                            paras.push(ParaSpan { start: s, end: e, kind: BlockKind::Paragraph, block_index: usize::MAX });
+                        }
+                    } else {
+                        for (s, e, _) in batch.iter() {
+                            paras.push(ParaSpan { start: *s, end: *e, kind: BlockKind::Paragraph, block_index: usize::MAX });
+                        }
+                    }
+                    batch.clear();
+                };
+                for item in kept_lines {
+                    if item.0 == usize::MAX {
+                        flush_batch(&mut batch, &mut paras, p.pdf_reflow);
+                    } else {
+                        batch.push(item);
+                    }
+                }
+                flush_batch(&mut batch, &mut paras, p.pdf_reflow);
                 PageSnapshot { page_index: idx, page_count: pc, text, paras }
             }
         }
@@ -426,4 +606,36 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+}
+
+/// 把多个页的 PageSnapshot 按字节区间拼成一份连续合成快照（用 "\n\n" 分隔），并给出每段来源页与所在栏位映射。
+/// 返回合成后的 PageSnapshot（其 page_index 保持传入主游标页码）与 `view_columns: Vec<(src_page, start_b, end_b, col_slot)>`。
+pub fn merge_view_snapshots(
+    main_page_index: usize,
+    page_count: usize,
+    parts: &[(usize, PageSnapshot)],
+    multi_col: bool,
+) -> (PageSnapshot, Vec<(usize, usize, usize, usize)>) {
+    let mut text = String::new();
+    let mut paras = Vec::new();
+    let mut vcols = Vec::new();
+    for (i, (src_page, snap)) in parts.iter().enumerate() {
+        if i > 0 {
+            text.push_str("\n\n");
+        }
+        let base = text.len();
+        text.push_str(&snap.text);
+        let end = text.len();
+        let slot = if multi_col { i } else { 0 };
+        vcols.push((*src_page, base, end, slot));
+        for sp in &snap.paras {
+            paras.push(ParaSpan {
+                start: sp.start + base,
+                end: sp.end + base,
+                kind: sp.kind.clone(),
+                block_index: sp.block_index,
+            });
+        }
+    }
+    (PageSnapshot { page_index: main_page_index, page_count, text, paras }, vcols)
 }

@@ -748,6 +748,19 @@ pub fn open_pdf_doc_standalone(path: &Path) -> Option<Retained<PDFDocument>> {
     Some(doc)
 }
 
+/// 后台单页位图渲染（独立 PDFDocument，工作线程内创建并使用），返回可直接跨线程发送的 cpui::Bitmap。
+pub fn render_pdf_page_standalone(doc: &PDFDocument, index: usize, target_width_px: u32) -> Option<cpui::Bitmap> {
+    unsafe {
+        let page = doc.pageAtIndex(index)?;
+        let r = page.boundsForBox(PDFDisplayBox::CropBox);
+        let pt_w = (r.size.width as f32).max(1.0);
+        let pt_h = (r.size.height as f32).max(1.0);
+        let w = target_width_px.max(64) as usize;
+        let h = ((w as f32) * (pt_h / pt_w)).round().max(64.0) as usize;
+        render_pdf_page_dims(doc, index, w, h)?.into_cpui()
+    }
+}
+
 /// 后台单页 OCR（渲染 + Vision），调用方请包在 autoreleasepool 中。
 pub fn ocr_pdf_page_standalone(doc: &PDFDocument, index: usize) -> Option<String> {
     unsafe {

@@ -244,6 +244,13 @@ pub struct ReaderApp {
     pub last_pdf_pre_w_px: u32,
     pub bubble_open_bits: u8,
     pub bubble_kind: u8,
+    pub toolbar_pill_rect: Option<cpui::Rect>,
+    pub last_applied_font_key: String,
+    pub font_picker_open: bool,
+    pub font_search_query: String,
+    pub last_removed_book_entry: Option<crate::persist::LibraryEntry>,
+    pub last_removed_book_index: usize,
+    pub last_removed_book_at: Option<std::time::Instant>,
     pub bubble_close_flag: bool,
     pub bubble_btn_rects: [Option<cpui::Rect>; 3],
     pub bubble_panel_rect: Option<cpui::Rect>,
@@ -424,6 +431,13 @@ impl ReaderApp {
             last_pdf_pre_w_px: 0,
             bubble_open_bits: 0,
             bubble_kind: 0,
+            toolbar_pill_rect: None,
+            last_applied_font_key: "\u{1}init".to_string(),
+            font_picker_open: false,
+            font_search_query: String::new(),
+            last_removed_book_entry: None,
+            last_removed_book_index: 0,
+            last_removed_book_at: None,
             bubble_close_flag: false,
             bubble_btn_rects: [None, None, None],
             bubble_panel_rect: None,
@@ -530,6 +544,15 @@ impl ReaderApp {
             added_at: now_secs(),
             last_opened: now_secs(),
         };
+        let _ = crate::tombstones::clear_library_deleted(&self.data_dir, &entry.id);
+        if let Some(existing) = self.library.iter_mut().find(|e| e.path == entry.path || e.id == id) {
+            existing.last_opened = now_secs();
+            existing.last_page = existing.last_page.min(existing.total_pages.saturating_sub(1));
+            let exist_id = existing.id.clone();
+            self.library.sort_by_key(|e| std::cmp::Reverse(e.last_opened));
+            self.save_library_now();
+            return Ok(exist_id);
+        }
         self.library.insert(0, entry);
         self.save_library_now();
         Ok(id)
@@ -2005,8 +2028,11 @@ impl ReaderApp {
 
 impl ReaderApp {
     pub fn set_reading_font(&mut self, family_key: &str) {
-        let known = crate::theme::READING_FONT_OPTIONS.iter().any(|(k, _, _)| *k == family_key);
-        let key = if known { family_key } else { "" };
+        // 支持内置短 key、空串（默认），以及任意系统已安装的字体家族名
+        let trimmed = family_key.trim();
+        let valid_custom = crate::system_fonts::is_valid_font_family_name(trimmed);
+        let known_short = crate::theme::READING_FONT_OPTIONS.iter().any(|(k, _, _)| *k == trimmed);
+        let key = if trimmed.is_empty() || known_short || valid_custom { trimmed } else { "" };
         let is_pdf_orig = self.book.as_ref().map(|b| b.format == crate::model::BookFormat::Pdf).unwrap_or(false) && !self.settings.pdf_text_mode;
         let switch_to_text = !key.is_empty() && is_pdf_orig;
         let changed = self.settings.font_family != key;
@@ -2022,8 +2048,7 @@ impl ReaderApp {
         self.dirty_cast = true;
         self.ensure_page_current();
         if switch_to_text {
-            let flabel = crate::theme::READING_FONT_OPTIONS.iter().find(|(k, _, _)| *k == key).map(|(_, l, _)| *l).unwrap_or("所选字体");
-            self.toast(&format!("PDF 原版字形固定，已切到文本模式应用「{flabel}」（点顶栏「原版」可切回）"));
+            self.toast(&format!("PDF 原版字形固定，已切到文本模式应用「{}」（点顶栏「原版」可切回）", crate::theme::font_label_for_key(key)));
         }
     }
 

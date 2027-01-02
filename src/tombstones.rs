@@ -16,6 +16,8 @@ pub struct SyncTombstones {
     pub removed_notes: Vec<String>,
     #[serde(default)]
     pub removed_bookmarks: Vec<String>,
+    #[serde(default)]
+    pub removed_library: Vec<String>,
 }
 
 fn tomb_path(data_dir: &Path) -> PathBuf {
@@ -42,6 +44,12 @@ pub fn save(data_dir: &Path, t: &SyncTombstones) -> Result<(), String> {
             merged.removed_bookmarks.push(id);
         }
     }
+    for id in existing.removed_library {
+        if !merged.removed_library.contains(&id) {
+            merged.removed_library.push(id);
+        }
+    }
+    cap_vec(&mut merged.removed_library);
     // 显式清除的书签墓碑不被并集复活：save 只用于新增墓碑；清除走 clear_bookmark_deleted 直接写
     cap_vec(&mut merged.removed_notes);
     cap_vec(&mut merged.removed_bookmarks);
@@ -103,6 +111,29 @@ pub fn clear_bookmark_deleted(data_dir: &Path, entry_id: &str, page: usize) -> R
     let mut t = load(data_dir);
     t.removed_bookmarks.retain(|x| x != &key);
     write_atomic(data_dir, &t)
+}
+
+pub fn record_library_deleted(data_dir: &Path, entry_id: &str) -> Result<(), String> {
+    if entry_id.is_empty() { return Ok(()); }
+    let mut t = load(data_dir);
+    if !t.removed_library.contains(&entry_id.to_string()) {
+        t.removed_library.push(entry_id.to_string());
+    }
+    cap_vec(&mut t.removed_library);
+    save(data_dir, &t)
+}
+
+/// 用户重新导入或撤销移除同一本书：清除对应书架删除墓碑
+pub fn clear_library_deleted(data_dir: &Path, entry_id: &str) -> Result<(), String> {
+    let mut t = load(data_dir);
+    t.removed_library.retain(|x| x != entry_id);
+    write_atomic(data_dir, &t)
+}
+
+pub fn filter_library_entries(entries: &mut Vec<LibraryEntry>, t: &SyncTombstones) {
+    if t.removed_library.is_empty() { return; }
+    let set: HashSet<&str> = t.removed_library.iter().map(String::as_str).collect();
+    entries.retain(|e| !set.contains(e.id.as_str()));
 }
 
 pub fn filter_library_bookmarks(entries: &mut [LibraryEntry], t: &SyncTombstones) {

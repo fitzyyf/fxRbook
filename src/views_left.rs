@@ -121,6 +121,12 @@ impl ReaderApp {
         }
 
         let mut open_id: Option<String> = None;
+        let mut remove_id: Option<String> = None;
+        let mut trash_id: Option<String> = None;
+        let mut undo_remove_now = false;
+        // 按规范路径去重显示（防止旧库同一路径多卡片重复）
+        let mut seen_paths = std::collections::HashSet::new();
+        let lib: Vec<_> = lib.into_iter().filter(|e| seen_paths.insert(e.path.clone())).collect();
 
         ui.column().w_fill().h_fill().bg(bg).children(|ui| {
             self.draw_update_banner(ui);
@@ -164,17 +170,31 @@ impl ReaderApp {
                 });
             });
 
+            if self.can_undo_remove_book() {
+                let hint_t = self.removed_book_title_hint();
+                let mfg_u = ui.theme().muted_foreground;
+                ui.row().w_fill().px(28.0).pb(8.0).justify_center().children(|ui| {
+                    ui.row().bg(surf).rounded(16.0).px(14.0).py(5.0).items_center().gap(10.0).children(|ui| {
+                        ui.text(format!("已移除《{}》（原文件保留）", crate::ui_kit::truncate_chars(&hint_t, 14))).text_size(12).text_color(mfg_u);
+                        if ui.button("撤销").outline().small().clicked() {
+                            undo_remove_now = true;
+                        }
+                    });
+                });
+            }
+
             if self.settings.library_list_view {
-                let list_h = (self.last_viewport.1 - 178.0).clamp(240.0, 1100.0);
+                let list_h = (self.last_viewport.1 - 190.0).clamp(240.0, 1100.0);
                 let row_w = (self.last_viewport.0 - 72.0).clamp(700.0, 1180.0);
                 let row_inner = (row_w - 14.0).floor();
                 ui.row().w_fill().h(list_h).px(28.0).children(|ui| {
                     ui.column().w(row_w).children(|ui| {
                         ui.scroll().w(row_w).h(list_h).children(|ui| {
-                            ui.column().w(row_inner).gap(4.0).children(|ui| {
+                            ui.column().w(row_inner).gap(6.0).children(|ui| {
                                 for e in lib.iter().take(100) {
                                     let mfg2 = ui.theme().muted_foreground;
-                                    ui.row().w(row_inner).h(64.0).bg(surf).rounded(8).px(12.0).items_center().justify_between().gap(10.0).children(|ui| {
+                                    let mut ctx_act: u8 = 0;
+                                    let (_, row_r) = ui.row().w(row_inner).h(64.0).bg(surf).rounded(8).px(12.0).items_center().justify_between().gap(10.0).children_with_response(|ui| {
                                         ui.row().items_center().gap(12.0).children(|ui| {
                                             if let Some(bmp) = self.shelf_covers.get(&e.id).cloned() {
                                                 ui.image(&bmp).size(34.0, 46.0).alt(format!("{} 封面", e.title));
@@ -188,65 +208,106 @@ impl ReaderApp {
                                                 ui.text(e.format.label()).text_size(12).muted();
                                             });
                                         });
-                                        ui.text(truncate_chars(&e.author, 12)).text_size(12).text_color(mfg2).w(130.0).truncate();
+                                        ui.text(truncate_chars(&e.author, 12)).text_size(12).text_color(mfg2).w(120.0).truncate();
                                         let st_txt = if e.last_page == 0 { "未开始".to_string() } else if e.total_pages > 0 && e.last_page + 1 >= e.total_pages { "已读完".to_string() } else { format!("在读 · {}%", (e.progress_fraction() * 100.0).round() as u32) };
-                                        ui.text(st_txt).text_size(12).text_color(mfg2).w(76.0);
-                                        if ui.button(if e.last_page > 0 { "继续阅读" } else { "打开阅读" }).outline().small().w(84.0).clicked() {
-                                            open_id = Some(e.id.clone());
-                                        }
+                                        ui.text(st_txt).text_size(12).text_color(mfg2).w(86.0);
+                                        ui.row().items_center().gap(6.0).children(|ui| {
+                                            if ui.button(if e.last_page > 0 { "继续阅读" } else { "阅读" }).outline().small().w(84.0).clicked() {
+                                                open_id = Some(e.id.clone());
+                                            }
+                                            if ui.button("移除").outline().small().w(60.0).clicked() {
+                                                remove_id = Some(e.id.clone());
+                                            }
+                                        });
                                     });
+                                    ui.context_menu(&row_r).children(|ui| {
+                                        if ui.menu_item("打开阅读").clicked() { ctx_act = 1; }
+                                        if ui.menu_item("从书架移除（保留原文件）").clicked() { ctx_act = 2; }
+                                        if ui.menu_item("移到废纸篓").danger().clicked() { ctx_act = 3; }
+                                    });
+                                    if ctx_act == 1 { open_id = Some(e.id.clone()); }
+                                    if ctx_act == 2 { remove_id = Some(e.id.clone()); }
+                                    if ctx_act == 3 { trash_id = Some(e.id.clone()); }
                                 }
                             });
                         });
                     });
                 });
             } else {
-            ui.scroll().w_fill().h_fill().children(|ui| {
-                ui.flow().w_fill().gap(20.0).px(30.0).py(6.0).children(|ui| {
-                    for e in lib.iter().take(30) {
-                        let cover = self.shelf_covers.get(&e.id).cloned();
-                        ui.column().w(204.0).bg(surf).rounded(12.0).p(14.0).gap(8.0).children(|ui| {
-                            if let Some(bmp) = cover {
-                                ui.row().w(176.0).h(234.0).justify_center().items_center().children(|ui| {
-                                    ui.image(&bmp).size(176.0, 234.0).alt(format!("{} 封面", e.title));
+                let mfg2_shelf = ui.theme().muted_foreground;
+                ui.scroll().w_fill().h_fill().children(|ui| {
+                    ui.flow().w_fill().gap(18.0).px(30.0).py(6.0).children(|ui| {
+                        for e in lib.iter().take(40) {
+                            let cover = self.shelf_covers.get(&e.id).cloned();
+                            let mut ctx_act: u8 = 0;
+                            let (_, card_r) = ui.column().w(196.0).bg(surf).rounded(12.0).p(12.0).gap(6.0).children_with_response(|ui| {
+                                // 大封面（点击封面直接阅读，像 Torto 书架一样干净）
+                                let cov_open = ui.column().w(172.0).h(226.0).justify_center().items_center().children_with_response(|ui| {
+                                    if let Some(bmp) = cover {
+                                        ui.image(&bmp).size(168.0, 222.0).alt(format!("{} 封面", e.title));
+                                    } else {
+                                        ui.column().w(168.0).h(222.0).bg(muted).rounded(8.0).justify_center().items_center().gap(6.0).children(|ui| {
+                                            ui.text(e.format.label()).font_bold().text_size(26).muted();
+                                            ui.text(truncate_chars(&e.title, 10)).text_size(12).muted();
+                                        });
+                                    }
+                                }).1;
+                                if cov_open.clicked() {
+                                    open_id = Some(e.id.clone());
+                                }
+
+                                ui.text(&e.title).font_medium().text_size(14).line_height(20).w(172.0).truncate();
+                                let prog_txt = if e.last_page == 0 {
+                                    "未开始".to_string()
+                                } else if e.total_pages > 0 && e.last_page + 1 >= e.total_pages {
+                                    "已读完".to_string()
+                                } else {
+                                    format!("在读 · {}%", (e.progress_fraction() * 100.0).round() as u32)
+                                };
+                                ui.text(prog_txt).text_size(12).muted().w(172.0);
+                                ui.row().w(172.0).items_center().justify_between().gap(6.0).children(|ui| {
+                                    if ui.button("阅读").outline().small().w(82.0).clicked() {
+                                        open_id = Some(e.id.clone());
+                                    }
+                                    if ui.button("移除").outline().small().w(82.0).clicked() {
+                                        remove_id = Some(e.id.clone());
+                                    }
                                 });
-                            } else {
-                                ui.column().w(176.0).h(234.0).bg(muted).rounded(8.0).justify_center().items_center().gap(8.0).children(|ui| {
-                                    ui.text(e.format.label()).font_bold().text_size(30).muted();
-                                    ui.text(truncate_chars(&e.title, 10)).text_size(13).muted();
-                                });
-                            }
-                            ui.text(&e.title).font_medium().text_size(14).line_height(20).w_fill().truncate();
-                            let author_or_fmt = if e.author.trim().is_empty() {
-                                format!("{} · {} 页", e.format.label(), e.total_pages.max(1))
-                            } else {
-                                format!("{} · {}", e.format.label(), truncate_chars(&e.author, 10))
-                            };
-                            ui.text(author_or_fmt).text_size(12).muted().w_fill().truncate();
-                            ui.progress(e.progress_fraction() as f64).w(176.0);
-                            ui.text(format!("进度 {}% · 第 {} 页", (e.progress_fraction() * 100.0).round() as u32, e.last_page + 1))
-                                .text_size(12).muted();
-                            if ui.button(if e.last_page > 0 { "继续阅读" } else { "打开阅读" }).outline().w(176.0).clicked() {
-                                open_id = Some(e.id.clone());
+                            });
+                            ui.context_menu(&card_r).children(|ui| {
+                                if ui.menu_item("打开阅读").clicked() { ctx_act = 1; }
+                                if ui.menu_item("从书架移除（保留原文件）").clicked() { ctx_act = 2; }
+                                if ui.menu_item("移到废纸篓").danger().clicked() { ctx_act = 3; }
+                            });
+                            if ctx_act == 1 { open_id = Some(e.id.clone()); }
+                            if ctx_act == 2 { remove_id = Some(e.id.clone()); }
+                            if ctx_act == 3 { trash_id = Some(e.id.clone()); }
+                        }
+
+                        // 末尾「添加新书」简洁卡片
+                        ui.column().w(196.0).h(350.0).bg(surf).rounded(12.0).p(12.0).gap(10.0).justify_center().items_center().children(|ui| {
+                            ui.text("添加新书").font_medium().text_size(14).text_color(mfg2_shelf).w(160.0);
+                            if ui.button("选择文件…").primary().small().w(160.0).clicked() {
+                                trigger_open_dialog(ui);
                             }
                         });
-                    }
-
-                    // 末尾加一张「导入新书」普通卡片，入口直观
-                    ui.column().w(204.0).bg(surf).rounded(12.0).p(14.0).gap(12.0).justify_center().items_center().children(|ui| {
-                        ui.column().h(120.0).w_fill().children(|_| {});
-                        let mfg = ui.theme().muted_foreground;
-                        ui.text("添加你自己的书").font_medium().text_size(14).text_color(mfg);
-                        ui.text("PDF / EPUB").text_size(12).muted();
-                        if ui.button("选择文件…").primary().w(176.0).clicked() {
-                            trigger_open_dialog(ui);
-                        }
-                        ui.column().h(40.0).w_fill().children(|_| {});
                     });
                 });
-            });
             }
         });
+
+        // 所有增删/撤销动作统一在绘制结束后执行，绝不在 UI 构建中途修改书架数组
+        if undo_remove_now {
+            self.undo_remove_book();
+        }
+        if let Some(id) = remove_id {
+            self.remove_book_from_shelf(&id);
+        }
+        if let Some(id) = trash_id {
+            if let Err(e) = self.move_book_to_trash_and_remove(&id) {
+                self.toast(&e);
+            }
+        }
 
         if let Some(id) = open_id {
             self.open_library_entry(&id);

@@ -19,6 +19,7 @@ path = "src/bin/fxpack.rs"
 
 [dependencies]
 cpui = { version = "0.4.3", features = ["png", "jpeg", "webp"] }
+cpui-render = "0.4.3"
 crossbeam-channel = "0.5"
 quick-xml = "0.42"
 serde = { version = "1", features = ["derive"] }

@@ -124,6 +124,27 @@ mod imp {
     use objc2_core_text::{CTFont, CTLine, kCTFontAttributeName};
     use objc2_foundation::NSString;
 
+    thread_local! {
+        static CT_FONT_CACHE: std::cell::RefCell<Option<(String, f32, objc2_core_foundation::CFRetained<CTFont>)>> = const { std::cell::RefCell::new(None) };
+    }
+
+    fn with_ct_font<R>(ct_name: &str, font_size: f32, f: impl FnOnce(&CTFont) -> R) -> R {
+        CT_FONT_CACHE.with(|cell| {
+            let mut b = cell.borrow_mut();
+            let rebuild = match b.as_ref() {
+                Some((n, sz, _)) => n != ct_name || (*sz - font_size).abs() > f32::EPSILON,
+                None => true,
+            };
+            if rebuild {
+                let ns = make_cfstring(ct_name);
+                let font = unsafe { CTFont::with_name(as_cfstring(&ns), font_size as f64, std::ptr::null()) };
+                *b = Some((ct_name.to_string(), font_size, font));
+            }
+            let font = &b.as_ref().unwrap().2;
+            f(font)
+        })
+    }
+
     fn make_cfstring(s: &str) -> Retained<NSString> {
         NSString::from_str(s)
     }
@@ -138,26 +159,27 @@ mod imp {
         if text.is_empty() || font_size <= 0.0 {
             return 0.0;
         }
-        autoreleasepool(|_| unsafe {
-            let font_name = make_cfstring(crate::theme::reading_font_ct_name(family_key));
-            let font = CTFont::with_name(as_cfstring(&font_name), font_size as f64, std::ptr::null());
-            let s = make_cfstring(text);
-            let k = kCTFontAttributeName as *const CFString as *const c_void;
-            let v = (&*font as *const CTFont) as *const c_void;
-            let mut keys: [*const c_void; 1] = [k];
-            let mut vals: [*const c_void; 1] = [v];
-            let Some(dict) = CFDictionary::new(
-                None,
-                keys.as_mut_ptr(),
-                vals.as_mut_ptr(),
-                1,
-                std::ptr::null(),
-                std::ptr::null(),
-            ) else { return fallback_width(text, font_size) };
-            let attr = CFAttributedString::new(None, Some(as_cfstring(&s)), Some(&dict));
-            let Some(attr) = attr else { return fallback_width(text, font_size) };
-            let line = CTLine::with_attributed_string(&attr);
-            line.typographic_bounds(std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) as f32
+        autoreleasepool(|_| {
+            let ct_name = crate::theme::reading_font_ct_name(family_key);
+            with_ct_font(&ct_name, font_size, |font| unsafe {
+                let s = make_cfstring(text);
+                let k = kCTFontAttributeName as *const CFString as *const c_void;
+                let v = (font as *const CTFont) as *const c_void;
+                let mut keys: [*const c_void; 1] = [k];
+                let mut vals: [*const c_void; 1] = [v];
+                let Some(dict) = CFDictionary::new(
+                    None,
+                    keys.as_mut_ptr(),
+                    vals.as_mut_ptr(),
+                    1,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                ) else { return fallback_width(text, font_size) };
+                let attr = CFAttributedString::new(None, Some(as_cfstring(&s)), Some(&dict));
+                let Some(attr) = attr else { return fallback_width(text, font_size) };
+                let line = CTLine::with_attributed_string(&attr);
+                line.typographic_bounds(std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) as f32
+            })
         })
     }
 

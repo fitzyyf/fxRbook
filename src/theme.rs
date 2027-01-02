@@ -14,37 +14,68 @@ pub const READING_FONT_OPTIONS: [(&str, &str, &str); 5] = [
 ];
 
 /// 正文容器使用的 CPUI 字体：默认走界面字体 FontKind::Ui，其余映射固定顺序的自定义字体栈 Custom(0..3)
+static ACTIVE_CUSTOM_SLOT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+pub fn current_custom_slot() -> u8 {
+    (ACTIVE_CUSTOM_SLOT.load(std::sync::atomic::Ordering::Relaxed) % 4) as u8
+}
+
 pub fn reading_font_kind(family_key: &str) -> cpui::FontKind {
-    match family_key {
-        "song" => cpui::FontKind::Custom(0),
-        "kai" => cpui::FontKind::Custom(1),
-        "yuan" => cpui::FontKind::Custom(2),
-        "hei" => cpui::FontKind::Custom(3),
-        _ => cpui::FontKind::Ui,
+    if family_key.trim().is_empty() {
+        cpui::FontKind::Ui
+    } else {
+        // 非默认字体走 Custom(0..3) 轮换槽：相邻切换 FontKind 编号必变，避免上层按 FontKind 缓存的已排版字形不刷新
+        cpui::FontKind::Custom(current_custom_slot())
     }
 }
 
-/// CoreText 分页宽度测量使用的 PostScript 字体名（与实际渲染字体族一致）
-pub fn reading_font_ct_name(family_key: &str) -> &'static str {
-    match family_key {
-        "song" => "SongtiSC-Regular",
-        "kai" => "KaitiSC-Regular",
-        "yuan" => "YuantiSC-Regular",
-        "hei" => "PingFangSC-Regular",
-        _ => "PingFangSC-Regular",
+pub fn family_name_for_font_key(family_key: &str) -> String {
+    match family_key.trim() {
+        "" => String::new(),
+        "song" => "Songti SC".to_string(),
+        "kai" => "Kaiti SC".to_string(),
+        "yuan" => "Yuanti SC".to_string(),
+        "hei" => "PingFang SC".to_string(),
+        other => other.to_string(),
     }
 }
 
-pub fn build_fontset() -> cpui::FontSet {
+pub fn reading_font_ct_name(family_key: &str) -> String {
+    match family_key.trim() {
+        "" => "PingFangSC-Regular".to_string(),
+        "song" => "SongtiSC-Regular".to_string(),
+        "kai" => "KaitiSC-Regular".to_string(),
+        "yuan" => "YuantiSC-Regular".to_string(),
+        "hei" => "PingFangSC-Regular".to_string(),
+        other => crate::system_fonts::coretext_measure_name_for_family(other),
+    }
+}
+
+pub fn font_label_for_key(family_key: &str) -> String {
+    match family_key.trim() {
+        "" => "默认黑体".to_string(),
+        "song" => "宋体".to_string(),
+        "kai" => "楷体".to_string(),
+        "yuan" => "圆体".to_string(),
+        "hei" => "苹方".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn stack_for_font_family(family_key: &str, fallback: &cpui::FontSpec) -> cpui::FontStack {
+    let fam = family_name_for_font_key(family_key);
+    let name = if fam.is_empty() { "PingFang SC".to_string() } else { fam };
+    cpui::FontStack::proportional(vec![FontSpec::Name(name), fallback.clone()])
+}
+
+/// 固定 4 个自定义栈：Custom(0) 为动态当前所选字体（支持任意系统字体），其余 3 槽为固定备用。
+pub fn build_fontset_for_font_key(family_key: &str) -> cpui::FontSet {
     let mut fonts = cpui::FontSet::default();
-    // 自定义阅读字体栈（索引 0..3 对应 Custom(0..3)：宋体、楷体、圆体、苹方；末尾附内嵌思源黑体兜底缺字）
     fonts.stacks.clear();
     let fallback = FontSpec::Bytes(include_bytes!("../assets/fonts/SourceHanSansSC-Regular.ttf"));
-    for family in ["Songti SC", "Kaiti SC", "Yuanti SC", "PingFang SC"] {
-        fonts.add(cpui::FontStack::proportional(vec![
-            FontSpec::Name(family.to_string()),
-            fallback.clone(),
-        ]));
+    // 4 个栈都指向当前选中字体（Custom(n) 映射 stacks[n]），配合槽位轮换确保上层缓存刷新
+    for _ in 0..4 {
+        fonts.add(stack_for_font_family(family_key, &fallback));
     }
     fonts.ui = vec![
         FontSpec::Bytes(include_bytes!("../assets/fonts/SourceHanSansSC-Regular.ttf")),
@@ -59,6 +90,23 @@ pub fn build_fontset() -> cpui::FontSet {
     ];
     fonts.cjk_language = Some("zh-CN".to_string());
     fonts
+}
+
+pub fn build_fontset() -> cpui::FontSet {
+    let fam = crate::persist::load_settings(&crate::persist::default_data_dir()).font_family;
+    build_fontset_for_font_key(&fam)
+}
+
+/// 在帧入口（未开始绘制文本、字库 RefCell 无借用冲突）用 CPUI 公开 API 热替换共享字库 FontSet。
+pub fn hot_reload_font_stacks(ui: &cpui::Ui<'_>, family_key: &str) {
+    let fs = build_fontset_for_font_key(family_key);
+    let _next = ACTIVE_CUSTOM_SLOT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    if let Ok(mut helper) = cpui_render::Renderer::offscreen(16.0, 16.0, 1.0, cpui::Color::hex(0xffffff)) {
+        helper.set_font_system(ui.font_system().clone());
+        if let Err(e) = helper.set_fonts(&fs) {
+            eprintln!("[fxrbook] font stack hot reload failed: {e}");
+        }
+    }
 }
 
 /// 浅色框架主题：干净米白底、柔和墨蓝文字、青瓷蓝强调色（适合长时间阅读的工具壳）

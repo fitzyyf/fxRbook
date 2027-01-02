@@ -77,47 +77,42 @@ impl ReaderApp {
                     }
                 });
 
-                ui.row().bg(border_c).rounded(21.0).p(1.0).children(|ui| {
-                    ui.row().bg(surf).rounded(20.0).px(10.0).py(5.0).items_center().gap(6.0).children(|ui| {
-                        // 核心翻页与朗读一键直达（位置固定，永不因状态改变左右跑动）
+                ui.row().bg(border_c).rounded(23.0).p(1.0).children(|ui| {
+                    let (_, cap_r) = ui.row().bg(surf).rounded(22.0).px(10.0).py(5.0).items_center().gap(6.0).children_with_response(|ui| {
                         let (prev_lbl, next_lbl) = self.page_turn_labels();
                         let prev_dis = if prev_lbl == "上一章" { false } else { page == 0 };
                         let next_dis = if next_lbl == "下一章" { false } else { page + 1 >= pc };
-                        let pr = ui.button(prev_lbl).outline().small().icon(IconName::ChevronLeft).disabled(prev_dis).response();
+                        let pr = ui.button(prev_lbl).outline().small().icon(IconName::ChevronLeft).w(88.0).disabled(prev_dis).response();
                         ui.tooltip(&pr, format!("{prev_lbl}（←）"));
                         if pr.clicked() { self.go_step_prev(); }
 
-                        let pb = ui.button(play_label).primary().icon(play_icon).small().response();
+                        let pb = ui.button(play_label).primary().icon(play_icon).small().w(122.0).response();
                         ui.tooltip(&pb, "朗读 / 暂停 / 继续（空格键）");
                         if pb.clicked() { self.toggle_play_pause(); }
 
-                        let nr = ui.button(next_lbl).outline().small().icon_end(IconName::ChevronRight).disabled(next_dis).response();
+                        let nr = ui.button(next_lbl).outline().small().icon_end(IconName::ChevronRight).w(88.0).disabled(next_dis).response();
                         ui.tooltip(&nr, format!("{next_lbl}（→；按 V 切阅读方式）"));
                         if nr.clicked() { self.go_step_next(); }
 
                         if has_stop {
-                            if ui.button("停止").outline().small().clicked() {
+                            if ui.button("停止").outline().small().w(64.0).clicked() {
                                 self.stop_reading();
                             }
                         }
 
-                        // 三个气泡面板入口按钮（点击弹出气泡；打开中的按钮高亮 primary 一眼可辨）
                         let cb = if cur_kind == 1 { ui.button("伴读").primary().small() } else { ui.button("伴读").outline().small() };
-                        let cr = cb.tooltip("伴读设置：语速、连读、多角色与声线").response();
-                        comp_r = Some(cr);
+                        comp_r = Some(cb.icon(IconName::Headphones).w(84.0).tooltip("伴读：声音、语速、连读、多角色").response());
 
                         let tb = if cur_kind == 2 { ui.button("翻译").primary().small() } else { ui.button("翻译").outline().small() };
-                        let tr_resp = tb.tooltip("翻译：原文/双语/对照、目标语言与当前译文").response();
-                        tr_r = Some(tr_resp);
+                        tr_r = Some(tb.icon(IconName::Globe).w(84.0).tooltip("翻译：原文/双语/对照与译句").response());
 
                         let lb = if cur_kind == 3 { ui.button("排版").primary().small() } else { ui.button("排版").outline().small() };
-                        let lr = lb.tooltip("排版：字体、字号、阅读方式、专注与纸张").response();
-                        layout_r = Some(lr);
+                        layout_r = Some(lb.icon(IconName::Type).w(84.0).tooltip("排版：字体、字号、阅读方式与纸张").response());
                     });
+                    self.toolbar_pill_rect = Some(cap_r.rect());
                 });
             });
         });
-
 
         self.bubble_btn_rects = [comp_r.map(|r| r.rect()), tr_r.map(|r| r.rect()), layout_r.map(|r| r.rect())];
         // 点击工具条切换当前唯一气泡（再点当前按钮收起，点另一项直接切过去）
@@ -150,7 +145,8 @@ impl ReaderApp {
 
         let kind = self.bubble_kind;
         let idx = (kind.saturating_sub(1) as usize).min(2);
-        let Some(anchor_rect) = self.bubble_btn_rects[idx] else {
+        let anchor_opt = self.toolbar_pill_rect.or(self.bubble_btn_rects[idx]);
+        let Some(anchor_rect) = anchor_opt else {
             self.bubble_kind = 0;
             self.bubble_open_bits = 0;
             return;
@@ -161,12 +157,13 @@ impl ReaderApp {
         let surf_c = ui.theme().surface;
         let rim_c = ui.theme().muted_foreground.alpha(0.22);
         // 顶部到工具条上方区域的透明点击遮罩（不覆盖底部胶囊按钮，保证点工具条按钮切换气泡正常工作）
-        let bg_h = (win_h - 80.0).max(0.0);
+        let bg_h = (win_h - 96.0).max(0.0);
         let (_, bg_r) = ui.overlay(Place::At(0.0, 0.0)).w(win_w).h(bg_h).children_with_response(|ui| {
             ui.column().w(win_w).h(bg_h).children(|_| {});
         });
 
-        let place = Place::Anchored { anchor: anchor_rect, side: Side::Top, align: Align::Center };
+        let lift_anchor = cpui::Rect { x: anchor_rect.x, y: anchor_rect.y - 12.0, w: anchor_rect.w, h: anchor_rect.h };
+        let place = Place::Anchored { anchor: lift_anchor, side: Side::Top, align: Align::Center };
         self.bubble_close_flag = false;
         let (_, bub_outer) = ui.overlay(place).w(358.0).bg(rim_c).rounded(14.0).p(1.0).children_with_response(|ui| {
             ui.column().w(356.0).bg(surf_c).rounded(13.0).p(13.0).children(|ui| {
@@ -377,87 +374,177 @@ impl ReaderApp {
     }
 
     fn draw_layout_bubble(&mut self, ui: &mut Ui<'_>) {
-        let pdf_orig_for_font_hint = self.book.as_ref().map(|b| b.format == crate::model::BookFormat::Pdf).unwrap_or(false) && !self.settings.pdf_text_mode;
-        let theme_fg = ui.theme().foreground;
+        // 参考优秀阅读器排版面板：统一行宽 330，图标 + 等宽分段按钮，行列右边缘齐平居中
+        let fg = ui.theme().foreground;
         let muted_fg = ui.theme().muted_foreground;
+        let font_picker_bg = self.settings.paper_theme.card_bg();
+        let pdf_orig_for_font_hint = self.book.as_ref().map(|b| b.format == crate::model::BookFormat::Pdf).unwrap_or(false) && !self.settings.pdf_text_mode;
 
-        ui.column().w(296.0).gap(8.0).children(|ui| {
-            ui.row().w(296.0).items_center().justify_between().children(|ui| {
-                ui.text("排版与字体").font_medium().text_size(14).text_color(theme_fg);
+        ui.column().w(330.0).gap(10.0).children(|ui| {
+            ui.row().w(330.0).items_center().justify_between().children(|ui| {
+                ui.text("排版").font_medium().text_size(14).text_color(fg);
                 if ui.button("收起").ghost().small().clicked() {
                     self.bubble_close_flag = true;
                 }
             });
 
-            // 字体选择（当前字体高亮 primary；提示全称在 tooltip）
-            let mut pick_font: Option<&'static str> = None;
-            ui.row().w(296.0).items_center().gap(4.0).children(|ui| {
-                for (key, label, full_tip) in crate::theme::READING_FONT_OPTIONS {
-                    let cur = self.settings.font_family == key;
-                    let b = if cur { ui.button(label).primary().small() } else { ui.button(label).outline().small() };
-                    if b.tooltip(full_tip).clicked() && !cur {
-                        pick_font = Some(key);
-                    }
-                }
+            // 当前字体状态居中一行
+            ui.row().w(330.0).justify_center().children(|ui| {
+                ui.text(format!("当前字体：{}", crate::theme::font_label_for_key(&self.settings.font_family))).text_size(11).text_color(muted_fg);
             });
-            if let Some(k) = pick_font {
-                self.set_reading_font(k);
+
+            // 方式：3 个等宽图标按钮
+            let cur_rm = self.settings.read_layout_mode.min(2) as usize;
+            let rm_pick = draw_layout_choice_row(ui, "方式", &[
+                (Some(IconName::SingleColumn), "分页"),
+                (Some(IconName::Compare), "双栏"),
+                (Some(IconName::List), "滑动"),
+            ], cur_rm, muted_fg);
+            if let Some(i) = rm_pick {
+                let m = [0u8, 1, 2][i];
+                if m != self.settings.read_layout_mode {
+                    self.set_read_layout_mode(m);
+                }
             }
+
+            // 字体：5 个等宽常用按钮 + 居中的「系统字体」展开按钮
+            let cur_canon = crate::theme::family_name_for_font_key(&self.settings.font_family);
+            let fonts_idx = crate::theme::READING_FONT_OPTIONS.iter().position(|(k, _, _)| crate::theme::family_name_for_font_key(k) == cur_canon);
+            let f_items: Vec<(Option<IconName>, &str)> = crate::theme::READING_FONT_OPTIONS.iter().map(|(_, l, _)| (None, *l)).collect();
+            let f_pick = draw_layout_choice_row(ui, "字体", &f_items, fonts_idx.unwrap_or(usize::MAX), muted_fg);
+            if let Some(i) = f_pick {
+                let k = crate::theme::READING_FONT_OPTIONS[i].0;
+                if crate::theme::family_name_for_font_key(&self.settings.font_family) != crate::theme::family_name_for_font_key(k) {
+                    self.set_reading_font(k);
+                }
+            }
+
+            // 系统字体按钮在右侧按钮区居中，与其它行右对齐区域协调一致
+            ui.row().w(330.0).items_center().children(|ui| {
+                ui.column().w(52.0).pr(10.0).children(|_| {});
+                ui.row().w(278.0).justify_center().children(|ui| {
+                    let fb = if self.font_picker_open { ui.button("系统字体").primary().small().icon(IconName::Font).w(160.0) } else { ui.button("系统字体").outline().small().icon(IconName::Font).w(160.0) };
+                    if fb.tooltip("选择 Mac 上已安装的全部字体").clicked() {
+                        self.font_picker_open = !self.font_picker_open;
+                    }
+                });
+            });
             if pdf_orig_for_font_hint {
-                ui.text("PDF 原版字形固定，选字体会切到文本模式生效").text_size(11).text_color(muted_fg).w(296.0);
+                ui.row().w(330.0).justify_center().children(|ui| {
+                    ui.text("原版 PDF 选字体会自动切到文本模式生效").text_size(11).text_color(muted_fg);
+                });
             }
 
-            // 字号 A- 16 A+
-            ui.row().w(296.0).items_center().gap(8.0).children(|ui| {
-                ui.text("字号").text_size(12).text_color(muted_fg).w(52.0);
-                if ui.button("A-").outline().small().clicked() {
-                    self.adjust_reading_font_size(-1.0);
+            if self.font_picker_open {
+                let cur_key_str = self.settings.font_family.clone();
+                let mut sys_pick: Option<String> = None;
+                ui.column().w(330.0).bg(font_picker_bg).rounded(10.0).p(9.0).gap(6.0).children(|ui| {
+                    ui.text_input(&mut self.font_search_query).placeholder("搜索已安装字体，如 宋 / 楷 / Georgia…").small().w(310.0);
+                    let all = crate::system_fonts::available_font_families();
+                    let matched = crate::system_fonts::filter_font_families(&all, &self.font_search_query);
+                    ui.row().w(310.0).justify_center().children(|ui| {
+                        ui.text(format!("共匹配 {} 款系统字体（点选即试看）", matched.len())).text_size(11).text_color(muted_fg);
+                    });
+                    ui.scroll().w(312.0).h(158.0).gap(5.0).children(|ui| {
+                        for chunk in matched.iter().take(80).collect::<Vec<_>>().chunks(2) {
+                            ui.row().w(302.0).gap(6.0).children(|ui| {
+                                for fam in chunk {
+                                    let is_cur = cur_canon == **fam || cur_key_str == **fam;
+                                    let b = if is_cur { ui.button(fam.as_str()).primary().small().w(148.0) } else { ui.button(fam.as_str()).outline().small().w(148.0) };
+                                    if b.clicked() {
+                                        sys_pick = Some(fam.to_string());
+                                    }
+                                }
+                            });
+                        }
+                    });
+                });
+                if let Some(fam) = sys_pick {
+                    self.set_reading_font(&fam);
                 }
-                ui.text(format!("{}", self.settings.font_size.round() as i32)).text_size(13).font_medium().text_color(theme_fg).w(28.0);
-                if ui.button("A+").outline().small().clicked() {
-                    self.adjust_reading_font_size(1.0);
-                }
-            });
+            }
 
-            // 阅读方式：分页 / 双栏 / 滑动
-            let cur_rm = self.settings.read_layout_mode;
-            ui.row().w(296.0).items_center().gap(6.0).children(|ui| {
-                ui.text("方式").text_size(12).text_color(muted_fg).w(52.0);
-                for (m, label) in [(0u8, "分页"), (1u8, "双栏"), (2u8, "滑动")] {
-                    let b = if cur_rm == m { ui.button(label).primary().small() } else { ui.button(label).outline().small() };
-                    if b.clicked() && cur_rm != m {
-                        self.set_read_layout_mode(m);
+            // 字号：在右侧按钮区居中
+            ui.row().w(330.0).items_center().gap(0.0).children(|ui| {
+                ui.column().w(52.0).pr(10.0).children(|ui| {
+                    ui.text("字号").text_size(12).text_color(muted_fg);
+                });
+                ui.row().w(278.0).justify_center().items_center().gap(8.0).children(|ui| {
+                    if ui.button("A-").outline().small().w(48.0).clicked() {
+                        self.adjust_reading_font_size(-1.0);
                     }
-                }
-            });
-
-            // 专注：关闭 / 周边淡化 / 背景高亮
-            let cur_fm = self.settings.focus_mode;
-            ui.row().w(296.0).items_center().gap(6.0).children(|ui| {
-                ui.text("专注").text_size(12).text_color(muted_fg).w(52.0);
-                for (v, label) in [(0u8, "关闭"), (1u8, "周边淡化"), (2u8, "高亮")] {
-                    let b = if cur_fm == v { ui.button(label).primary().small() } else { ui.button(label).outline().small() };
-                    if b.clicked() && cur_fm != v {
-                        self.settings.focus_mode = v;
-                        self.save_settings_now();
+                    ui.column().w(32.0).items_center().children(|ui| {
+                        ui.text(format!("{}", self.settings.font_size.round() as i32)).text_size(13).font_medium().text_color(fg);
+                    });
+                    if ui.button("A+").outline().small().w(48.0).clicked() {
+                        self.adjust_reading_font_size(1.0);
                     }
-                }
+                });
             });
 
-            // 纸张颜色四选一
+            // 专注：3 个等宽图标按钮
+            let cur_fm = self.settings.focus_mode.min(2) as usize;
+            let fm_pick = draw_layout_choice_row(ui, "专注", &[
+                (Some(IconName::Circle), "关闭"),
+                (Some(IconName::Eye), "周边淡化"),
+                (Some(IconName::Contrast), "高亮"),
+            ], cur_fm, muted_fg);
+            if let Some(i) = fm_pick {
+                let v = i as u8;
+                if v != self.settings.focus_mode {
+                    self.settings.focus_mode = v;
+                    self.save_settings_now();
+                }
+            }
+
+            // 纸张：4 个等宽按钮
             let cur_paper = self.settings.paper_theme;
-            ui.row().w(296.0).items_center().gap(6.0).children(|ui| {
-                ui.text("纸张").text_size(12).text_color(muted_fg).w(52.0);
-                for pt in crate::theme::PaperTheme::all() {
-                    let label = pt.label();
-                    let b = if cur_paper == pt { ui.button(label).primary().small() } else { ui.button(label).outline().small() };
-                    if b.clicked() && cur_paper != pt {
-                        self.settings.paper_theme = pt;
-                        self.save_settings_now();
-                    }
+            let papers = crate::theme::PaperTheme::all();
+            let p_items: Vec<(Option<IconName>, &str)> = papers.iter().map(|p| (None, p.label())).collect();
+            let p_cur = papers.iter().position(|p| *p == cur_paper).unwrap_or(0);
+            let p_pick = draw_layout_choice_row(ui, "纸张", &p_items, p_cur, muted_fg);
+            if let Some(i) = p_pick {
+                if papers[i] != cur_paper {
+                    self.settings.paper_theme = papers[i];
+                    self.save_settings_now();
                 }
-            });
+            }
         });
     }
 }
 
+/// 排版面板通用行：左标签固定宽 + 右侧按钮区固定宽，内部 n 个按钮按精确等宽平分，行与行左右严格齐平
+fn draw_layout_choice_row(
+    ui: &mut Ui<'_>,
+    label: &str,
+    items: &[(Option<IconName>, &str)],
+    cur_idx: usize,
+    muted_fg: Color,
+) -> Option<usize> {
+    const ROW_W: f32 = 330.0;
+    let label_outer_w = 52.0; // 42 + 10 内边距
+    let seg_w = ROW_W - label_outer_w;
+    let n = items.len().max(1);
+    let bw = ((seg_w - 6.0 * (n.saturating_sub(1)) as f32) / n as f32).floor().max(24.0);
+    let mut picked: Option<usize> = None;
+    ui.row().w(ROW_W).items_center().gap(0.0).children(|ui| {
+        ui.column().w(label_outer_w).pr(10.0).children(|ui| {
+            ui.text(label).text_size(12).text_color(muted_fg);
+        });
+        ui.row().w(seg_w).items_center().gap(6.0).children(|ui| {
+            for (idx, (ic, text)) in items.iter().enumerate() {
+                let cur = idx == cur_idx;
+                let b = match (cur, ic) {
+                    (true, Some(ic)) => ui.button(*text).primary().small().icon(*ic).w(bw),
+                    (false, Some(ic)) => ui.button(*text).outline().small().icon(*ic).w(bw),
+                    (true, None) => ui.button(*text).primary().small().w(bw),
+                    (false, None) => ui.button(*text).outline().small().w(bw),
+                };
+                if b.clicked() {
+                    picked = Some(idx);
+                }
+            }
+        });
+    });
+    picked
+}

@@ -6,7 +6,7 @@ use cpui::{App, Appearance, FileDialogOutcome, IconName, Key, Options, Shortcut,
 
 use crate::model::BookFormat;
 use crate::state::ReaderApp;
-use crate::theme::{self, PaperTheme};
+use crate::theme;
 use crate::ui_kit::trigger_open_dialog;
 
 impl ReaderApp {
@@ -16,8 +16,6 @@ impl ReaderApp {
         let title = self.book.as_ref().map(|b| b.title.clone()).unwrap_or_default();
         let bookmarked = self.is_bookmarked_current_page();
         let show_left = self.show_left;
-        let font_size_u = self.settings.font_size.round() as i32;
-        let pdf_zoom_pct = (self.pdf_zoom * 100.0).round() as i32;
         let has_hits = !self.search_hits.is_empty();
         let search_count_txt = if self.search_active {
             "搜索中…".to_string()
@@ -30,8 +28,6 @@ impl ReaderApp {
         };
         let has_search_meta = !search_count_txt.is_empty() || has_hits || self.search_active;
 
-        let mut paper_sel = self.settings.paper_theme;
-        let paper_opts: Vec<(PaperTheme, &str)> = PaperTheme::all().iter().map(|p| (*p, p.label())).collect();
         let mut pdf_mode_idx = if self.settings.pdf_text_mode { 1usize } else { 0usize };
 
         // 融合标题栏：根据系统红绿灯占位 insets 左避让；.drag_window() 让空白处可拖动/双击缩放
@@ -43,7 +39,7 @@ impl ReaderApp {
         let (ww, _) = ui.window_size();
         let win_w = if ww > 400.0 { ww } else { self.last_viewport.0.max(960.0) };
         let inner_w = (win_w - left_pad - right_pad).max(560.0);
-        let mid_w = if is_pdf { 322.0 } else { 260.0 };
+        let mid_w = if is_pdf { 222.0 } else { 92.0 };
         let search_extra = if has_search_meta { 92.0 } else { 0.0 };
         let right_w = 296.0 + search_extra;
         let left_w = (inner_w - 20.0 - mid_w - right_w).max(220.0);
@@ -83,40 +79,15 @@ impl ReaderApp {
                     }
                 }
 
-                if ui.button("A-").outline().small().clicked() {
-                    if is_pdf && !self.settings.pdf_text_mode {
-                        self.adjust_pdf_zoom(-0.1);
-                    } else {
-                        self.settings.font_size = (self.settings.font_size - 1.0).max(13.0);
-                        self.save_settings_now();
-                    }
-                }
-                ui.text(if is_pdf && !self.settings.pdf_text_mode { format!("{pdf_zoom_pct}%") } else { format!("{font_size_u}") })
-                    .text_size(12).muted();
-                if ui.button("A+").outline().small().clicked() {
-                    if is_pdf && !self.settings.pdf_text_mode {
-                        self.adjust_pdf_zoom(0.1);
-                    } else {
-                        self.settings.font_size = (self.settings.font_size + 1.0).min(32.0);
-                        self.save_settings_now();
-                    }
-                }
-
-                if ui.select(&mut paper_sel, &paper_opts).small().w(80.0).response().changed() {
-                    self.settings.paper_theme = paper_sel;
-                    self.save_settings_now();
-                }
-                if !is_pdf || self.settings.pdf_text_mode {
-                    let fm = self.settings.focus_mode;
-                    let (flbl, ftip) = match fm {
-                        1 => ("淡化", "专注：周边淡化（快捷键 F 切换）"),
-                        2 => ("高亮", "专注：背景高亮（快捷键 F 切换）"),
-                        _ => ("专注", "开启专注模式（快捷键 F）"),
-                    };
-                    let fb = if fm > 0 { ui.button(flbl).primary().small().tooltip(ftip) } else { ui.button(flbl).outline().small().tooltip(ftip) };
-                    if fb.clicked() {
-                        self.cycle_focus_mode();
-                    }
+                let fm = self.settings.focus_mode;
+                let (flbl, ftip) = match fm {
+                    1 => ("淡化", "专注：周边淡化（快捷键 F 切换）"),
+                    2 => ("高亮", "专注：背景高亮（快捷键 F 切换）"),
+                    _ => ("专注", "开启专注模式（快捷键 F）"),
+                };
+                let fb = if fm > 0 { ui.button(flbl).primary().small().icon(IconName::Eye).tooltip(ftip) } else { ui.button(flbl).ghost().small().icon(IconName::Eye).tooltip(ftip) };
+                if fb.clicked() {
+                    self.cycle_focus_mode();
                 }
             });
 
@@ -286,6 +257,12 @@ impl ReaderApp {
 
 impl App for ReaderApp {
     fn ui(&mut self, ui: &mut Ui<'_>) {
+        // 字体栈热重载（帧入口执行，避免绘制中途字库 RefCell 借用冲突）
+        if self.last_applied_font_key != self.settings.font_family {
+            let fk = self.settings.font_family.clone();
+            crate::theme::hot_reload_font_stacks(ui, &fk);
+            self.last_applied_font_key = fk;
+        }
         // 同步界面深浅色与主题对
         if !self.ui_theme_inited {
             ui.set_themes(theme::ui_light_theme(), theme::ui_dark_theme());

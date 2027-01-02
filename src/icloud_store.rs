@@ -234,7 +234,8 @@ pub fn enable_icloud_sync_with_root(data_dir: &Path, cloud_root: &Path, sync_coo
         if !k.is_empty() { k } else { local_s.translate.api_key.clone() }
     };
     let settings_out = if cloud_s_exist { cloud_s.unwrap_or(local_s) } else { local_s };
-    let lib_out = merge_libraries(&local_lib, &cloud_lib);
+    let mut lib_out = merge_libraries(&local_lib, &cloud_lib);
+    crate::tombstones::filter_library_entries(&mut lib_out, &crate::tombstones::load(data_dir));
     let ext_out = merge_external_stores(&local_ext, &cloud_ext);
 
     let mut cloud_s_clean = settings_out.clone();

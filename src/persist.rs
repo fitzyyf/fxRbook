@@ -242,6 +242,7 @@ pub fn save_library(data_dir: &Path, entries: &[LibraryEntry]) -> Result<(), Str
     let mut filtered = entries.to_vec();
     let t = crate::tombstones::load(data_dir);
     crate::tombstones::filter_library_bookmarks(&mut filtered, &t);
+    crate::tombstones::filter_library_entries(&mut filtered, &t);
     atomic_write_json(&crate::icloud_store::state_file_path(data_dir, "library.json"), &filtered)
 }
 
@@ -249,6 +250,7 @@ pub fn load_library(data_dir: &Path) -> Vec<LibraryEntry> {
     let mut entries: Vec<LibraryEntry> = load_json_or_default(&crate::icloud_store::state_file_path(data_dir, "library.json"));
     let t = crate::tombstones::load(data_dir);
     crate::tombstones::filter_library_bookmarks(&mut entries, &t);
+    crate::tombstones::filter_library_entries(&mut entries, &t);
     entries
 }
 

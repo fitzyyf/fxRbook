@@ -23,6 +23,8 @@ pub mod state_ext;
 pub mod ui_kit;
 pub mod views_left;
 pub mod views_center;
+pub mod library_manage;
+pub mod system_fonts;
 pub mod views_bubbles;
 pub mod app;
 pub mod preview;
@@ -90,6 +92,9 @@ mod tech_borrow_tests;
 
 #[cfg(test)]
 mod font_pdf_apply_tests;
+
+#[cfg(test)]
+mod ux_polish_tests;
 
 #[cfg(test)]
 mod pill_bar_tests;

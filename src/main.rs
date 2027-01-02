@@ -50,6 +50,7 @@ fn main() -> Result<(), cpui::Error> {
     }
     if right_tab_tr {
         app.right_tab = fxrbook::state::RightTab::Translate;
+        app.bubble_kind = 2;
     }
     if let Some(p) = start_page {
         app.go_to_page(p, false);

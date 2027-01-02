@@ -4,6 +4,7 @@ use cpui::{Align, Color, IconName, Key, Place, Side, Ui};
 
 use crate::persist::SPEED_OPTIONS;
 use crate::state::{ReaderApp, SLEEP_OPTIONS};
+use crate::translate::target_lang_options;
 
 impl ReaderApp {
     pub(crate) fn draw_bottom_bar(&mut self, ui: &mut Ui<'_>) {
@@ -167,8 +168,8 @@ impl ReaderApp {
 
         let place = Place::Anchored { anchor: anchor_rect, side: Side::Top, align: Align::Center };
         self.bubble_close_flag = false;
-        let (_, bub_outer) = ui.overlay(place).w(320.0).bg(rim_c).rounded(14.0).p(1.0).children_with_response(|ui| {
-            ui.column().w(318.0).bg(surf_c).rounded(13.0).p(11.0).children(|ui| {
+        let (_, bub_outer) = ui.overlay(place).w(358.0).bg(rim_c).rounded(14.0).p(1.0).children_with_response(|ui| {
+            ui.column().w(356.0).bg(surf_c).rounded(13.0).p(13.0).children(|ui| {
                 match kind {
                     1 => self.draw_companion_bubble(ui),
                     2 => self.draw_translate_bubble(ui),
@@ -196,63 +197,32 @@ impl ReaderApp {
     }
 
     fn draw_companion_bubble(&mut self, ui: &mut Ui<'_>) {
-        let theme_fg = ui.theme().foreground;
+        // 只放最常用的伴读开关；角色声线微调与自动配声收在「设置 → 角色声线」卡里
+        let fg = ui.theme().foreground;
         let muted_fg = ui.theme().muted_foreground;
+        let mut m_on = self.settings.multi_role;
+        let mut s_idx = self.sleep_idx.min(SLEEP_OPTIONS.len() - 1);
+        let s_opts: Vec<(usize, &str)> = (0..SLEEP_OPTIONS.len()).map(|i| (i, SLEEP_OPTIONS[i].1)).collect();
 
-        ui.column().w(296.0).gap(8.0).children(|ui| {
-            ui.row().w(296.0).items_center().justify_between().children(|ui| {
-                ui.text("伴读").font_medium().text_size(14).text_color(theme_fg);
+        ui.column().w(330.0).gap(9.0).children(|ui| {
+            ui.row().w(330.0).items_center().justify_between().children(|ui| {
+                ui.text("伴读").font_medium().text_size(14).text_color(fg);
                 if ui.button("收起").ghost().small().clicked() {
                     self.bubble_close_flag = true;
                 }
             });
 
             if self.can_undo_voice_change() {
-                if ui.button("撤销刚才的配音修改（⌘Z）").outline().small().clicked() {
-                    self.undo_last_voice_change();
-                }
+                ui.row().w(330.0).items_center().justify_between().children(|ui| {
+                    ui.text("刚改过配音/语音").text_size(11).text_color(muted_fg);
+                    if ui.button("撤销").outline().small().clicked() {
+                        self.undo_last_voice_change();
+                    }
+                });
             }
 
-            // 语速：- 1.0× + 紧凑步进
-            let cur_speed_idx = self.settings.speed_idx.min(SPEED_OPTIONS.len() - 1);
-            let speed_lbl = SPEED_OPTIONS.get(cur_speed_idx).map(|x| x.1).unwrap_or("1.0×");
-            ui.row().w(296.0).items_center().gap(8.0).children(|ui| {
-                ui.text("语速").text_size(12).text_color(muted_fg).w(52.0);
-                if ui.button("-").outline().small().clicked() && cur_speed_idx > 0 {
-                    self.settings.speed_idx = cur_speed_idx - 1;
-                    self.save_settings_now();
-                }
-                ui.text(speed_lbl).text_size(13).font_medium().text_color(theme_fg).w(52.0);
-                if ui.button("+").outline().small().clicked() && cur_speed_idx + 1 < SPEED_OPTIONS.len() {
-                    self.settings.speed_idx = cur_speed_idx + 1;
-                    self.save_settings_now();
-                }
-                if self.reading_session && self.tts_snap.active && ui.button("重读当前句").outline().small().clicked() {
-                    let off = self.tts_snap.seg_global_range.map(|(s, _)| s);
-                    self.start_reading_from(off);
-                }
-            });
-
-            // 多角色开关 + 连读小按钮（同一排集中）
-            let mut m_on = self.settings.multi_role;
-            let mut an = self.settings.auto_next_page;
-            ui.row().w(296.0).items_center().justify_between().children(|ui| {
-                let sw = ui.switch(&mut m_on, "多角色").response();
-                ui.tooltip(&sw, "有声书多角色：不同角色用不同声线朗读");
-                if sw.changed() {
-                    self.set_multi_role(m_on);
-                }
-                let ab = if an { ui.button("连读").primary().small() } else { ui.button("连读").outline().small() };
-                if ab.tooltip("读完本页自动接着读下一页").clicked() {
-                    an = !an;
-                    self.settings.auto_next_page = an;
-                    self.save_settings_now();
-                }
-            });
-
-            // 语音引擎：在线自然声 / 系统语音
-            ui.row().w(296.0).items_center().gap(6.0).children(|ui| {
-                ui.text("声音").text_size(12).text_color(muted_fg).w(52.0);
+            ui.row().w(330.0).items_center().gap(6.0).children(|ui| {
+                ui.text("声音").text_size(12).text_color(muted_fg).w(36.0);
                 for (m, label) in [(crate::persist::TtsMode::EdgeOnline, "在线自然声"), (crate::persist::TtsMode::System, "系统语音")] {
                     let cur = self.settings.tts_mode == m;
                     let b = if cur { ui.button(label).primary().small() } else { ui.button(label).outline().small() };
@@ -262,52 +232,45 @@ impl ReaderApp {
                 }
             });
 
-            // 角色声线列表（固定数值高 scroll 防塌缩；支持试听与微调展开选声线）
-            let voice_opts = self.voice_options_for_book();
-            let mut rows = self.role_configs.clone();
-            rows.sort_by_key(|c| if c.speaker == crate::casting::NARRATOR { 0 } else { 1 });
-            ui.column().w(296.0).gap(4.0).children(|ui| {
-                ui.text(format!("角色声线（{} 个）", rows.len())).text_size(11).text_color(muted_fg);
-                let role_card_bg = ui.theme().muted.alpha(0.35);
-                ui.scroll().w(296.0).h(156.0).gap(5.0).children(|ui| {
-                    for cfg in rows.iter().take(14) {
-                        let is_exp = self.expanded_role.as_deref() == Some(cfg.speaker.as_str());
-                        ui.column().w(280.0).bg(role_card_bg).rounded(8.0).p(7.0).gap(5.0).children(|ui| {
-                            ui.row().w(264.0).items_center().gap(6.0).children(|ui| {
-                                ui.text(&cfg.speaker).text_size(12).font_medium().text_color(theme_fg).w(66.0).truncate();
-                                let vshort = cfg.voice_label.split(" · ").next().unwrap_or(&cfg.voice_label).to_string();
-                                ui.text(crate::ui_kit::truncate_chars(&vshort, 8)).text_size(11).text_color(muted_fg).w(76.0).truncate();
-                                if ui.button("试听").outline().small().aria_label(format!("气泡试听 {}", cfg.speaker)).clicked() {
-                                    self.preview_role(&cfg.speaker);
-                                }
-                                let tl = if is_exp { "收起" } else { "微调" };
-                                if ui.button(tl).outline().small().aria_label(format!("气泡微调 {}", cfg.speaker)).clicked() {
-                                    self.expanded_role = if is_exp { None } else { Some(cfg.speaker.clone()) };
-                                }
-                            });
-                            if is_exp {
-                                let mut vid = cfg.voice_id.clone();
-                                let vr = ui.select(&mut vid, &voice_opts).w(246.0).small().response();
-                                if vr.changed() {
-                                    let mut c2 = cfg.clone();
-                                    c2.voice_id = vid.clone();
-                                    if let Some((_, lbl)) = voice_opts.iter().find(|(id, _)| *id == vid) {
-                                        c2.voice_label = lbl.clone();
-                                    }
-                                    self.update_role_config(c2, true);
-                                }
-                            }
-                        });
+            let cur_speed_idx = self.settings.speed_idx.min(SPEED_OPTIONS.len() - 1);
+            let speed_lbl = SPEED_OPTIONS.get(cur_speed_idx).map(|x| x.1).unwrap_or("1.0×");
+            let mut an = self.settings.auto_next_page;
+            ui.row().w(330.0).items_center().gap(6.0).children(|ui| {
+                ui.text("语速").text_size(12).text_color(muted_fg).w(36.0);
+                if ui.button("-").outline().small().clicked() && cur_speed_idx > 0 {
+                    self.settings.speed_idx = cur_speed_idx - 1;
+                    self.save_settings_now();
+                    if self.reading_session && self.tts_snap.active {
+                        let off = self.tts_snap.seg_global_range.map(|(s, _)| s);
+                        self.start_reading_from(off);
                     }
-                });
+                }
+                ui.text(speed_lbl).text_size(13).font_medium().text_color(fg).w(44.0);
+                if ui.button("+").outline().small().clicked() && cur_speed_idx + 1 < SPEED_OPTIONS.len() {
+                    self.settings.speed_idx = cur_speed_idx + 1;
+                    self.save_settings_now();
+                    if self.reading_session && self.tts_snap.active {
+                        let off = self.tts_snap.seg_global_range.map(|(s, _)| s);
+                        self.start_reading_from(off);
+                    }
+                }
+                let ab = if an { ui.button("连读").primary().small() } else { ui.button("连读").outline().small() };
+                if ab.tooltip("读完本页自动接着读下一页").clicked() {
+                    an = !an;
+                    self.settings.auto_next_page = an;
+                    self.save_settings_now();
+                }
             });
 
-            // 定时停止
-            let mut s_idx = self.sleep_idx.min(SLEEP_OPTIONS.len() - 1);
-            let s_opts: Vec<(usize, &str)> = (0..SLEEP_OPTIONS.len()).map(|i| (i, SLEEP_OPTIONS[i].1)).collect();
-            ui.row().w(296.0).items_center().justify_between().children(|ui| {
-                ui.text("定时停止").text_size(12).text_color(muted_fg);
-                if ui.select(&mut s_idx, &s_opts).small().w(124.0).response().changed() {
+            ui.row().w(330.0).items_center().justify_between().children(|ui| {
+                let sw = ui.switch(&mut m_on, "有声书多角色").response();
+                ui.tooltip(&sw, "不同角色用不同声线；声线分配在设置页「角色声线」调整");
+                if sw.changed() {
+                    self.set_multi_role(m_on);
+                }
+                let sr = ui.select(&mut s_idx, &s_opts).small().w(116.0).response();
+                ui.tooltip(&sr, "定时停止朗读");
+                if sr.changed() {
                     self.set_sleep_option(s_idx);
                 }
             });
@@ -315,21 +278,23 @@ impl ReaderApp {
     }
 
     fn draw_translate_bubble(&mut self, ui: &mut Ui<'_>) {
-        let theme_fg = ui.theme().foreground;
+        // 只放常用翻译控制：三态、目标语言、译当前句、译文结果；接口/模型/Key 统一在设置页配置
+        let fg = ui.theme().foreground;
         let muted_fg = ui.theme().muted_foreground;
         let paper_bg = self.settings.paper_theme.card_bg();
+        let lang_opts = target_lang_options();
+        let cur_lang_label = lang_opts.iter().find(|(c, _)| *c == self.settings.translate.target_lang).map(|(_, l)| *l).unwrap_or("English");
 
-        ui.column().w(296.0).gap(8.0).children(|ui| {
-            ui.row().w(296.0).items_center().justify_between().children(|ui| {
-                ui.text("翻译").font_medium().text_size(14).text_color(theme_fg);
+        ui.column().w(330.0).gap(9.0).children(|ui| {
+            ui.row().w(330.0).items_center().justify_between().children(|ui| {
+                ui.text("翻译").font_medium().text_size(14).text_color(fg);
                 if ui.button("收起").ghost().small().clicked() {
                     self.bubble_close_flag = true;
                 }
             });
 
-            // 三态：原文 / 双语 / 对照
             let cur_tv = self.translation_view_idx();
-            ui.row().w(296.0).items_center().gap(6.0).children(|ui| {
+            ui.row().w(330.0).items_center().gap(6.0).children(|ui| {
                 for (idx, label) in [(0usize, "原文"), (1, "双语"), (2, "对照")] {
                     let b = if cur_tv == idx { ui.button(label).primary().small() } else { ui.button(label).outline().small() };
                     if b.clicked() && cur_tv != idx {
@@ -338,12 +303,9 @@ impl ReaderApp {
                 }
             });
 
-            // 目标语言（默认一行折叠，点开矩阵）
-            let lang_opts = crate::translate::target_lang_options();
-            let cur_lang_label = lang_opts.iter().find(|(c, _)| *c == self.settings.translate.target_lang).map(|(_, l)| *l).unwrap_or("English");
-            ui.row().w(296.0).items_center().justify_between().children(|ui| {
+            ui.row().w(330.0).items_center().justify_between().children(|ui| {
                 ui.text(format!("目标语言：{cur_lang_label}")).text_size(12).text_color(muted_fg);
-                let tl = if self.show_trans_lang_picker { "收起" } else { "更换" };
+                let tl = if self.show_trans_lang_picker { "收起" } else { "更换语言" };
                 if ui.button(tl).outline().small().clicked() {
                     self.show_trans_lang_picker = !self.show_trans_lang_picker;
                 }
@@ -351,10 +313,10 @@ impl ReaderApp {
             if self.show_trans_lang_picker {
                 let mut chosen: Option<String> = None;
                 for chunk in lang_opts.chunks(3) {
-                    ui.row().w(296.0).gap(4.0).children(|ui| {
+                    ui.row().w(330.0).gap(4.0).children(|ui| {
                         for (code, label) in chunk {
-                            let b = if self.settings.translate.target_lang == *code { ui.button(*label).primary().small().w(95.0) } else { ui.button(*label).outline().small().w(95.0) };
-                            if b.aria_label(format!("气泡目标语言 {}", label)).clicked() {
+                            let b = if self.settings.translate.target_lang == *code { ui.button(*label).primary().small().w(105.0) } else { ui.button(*label).outline().small().w(105.0) };
+                            if b.clicked() {
                                 chosen = Some(code.to_string());
                             }
                         }
@@ -373,46 +335,44 @@ impl ReaderApp {
                 }
             }
 
-            // 译当前句主按钮
-            if ui.button("译当前句").primary().small().w(296.0).clicked() {
+            if ui.button("译当前句").primary().small().w(330.0).clicked() {
                 self.translate_current_focus_sentence();
             }
 
-            // 当前译文聚焦卡（翻译状态/译文/错误重试）
             let focus_snapshot = self.focused_translation().map(|(k, p)| (k.clone(), p.clone()));
             let focus_pending = self.is_focus_trans_pending();
-            ui.column().w(296.0).bg(paper_bg).rounded(10.0).p(10.0).gap(6.0).children(|ui| {
-                if focus_pending {
-                    ui.row().gap(6.0).items_center().children(|ui| {
-                        ui.spinner();
-                        ui.text("正在翻译…").text_size(12).text_color(muted_fg);
-                    });
-                } else if let Some((_, p)) = &focus_snapshot {
-                    if let Some(err) = &p.error {
-                        ui.text(crate::reading_focus::friendly_translate_error(err)).text_size(12).line_height(19).text_color(theme_fg).w(274.0);
-                        if ui.button("重试").outline().small().clicked() {
-                            if let Some(k) = self.focus_trans_key.clone() {
-                                self.tr_results.remove(&k);
+            if focus_pending || focus_snapshot.is_some() {
+                ui.column().w(330.0).bg(paper_bg).rounded(10.0).p(10.0).gap(6.0).children(|ui| {
+                    if focus_pending {
+                        ui.row().gap(6.0).items_center().children(|ui| {
+                            ui.spinner();
+                            ui.text("翻译中…").text_size(12).text_color(muted_fg);
+                        });
+                    } else if let Some((k, p)) = &focus_snapshot {
+                        if let Some(err) = &p.error {
+                            ui.text("翻译失败").text_size(11).text_color(muted_fg);
+                            ui.text(crate::reading_focus::friendly_translate_error(err)).text_size(12).line_height(19).text_color(fg).w(308.0);
+                            if ui.button("重试").outline().small().clicked() {
+                                self.tr_results.remove(k);
                                 self.translate_current_focus_sentence();
                             }
+                        } else {
+                            ui.text("译文已就绪").text_size(11).text_color(muted_fg);
+                            ui.text(&p.translated).text_size(14).line_height(22).text_color(fg).w(308.0);
+                            let tr_txt = p.translated.clone();
+                            ui.row().gap(6.0).children(|ui| {
+                                if ui.button("复制译文").outline().small().clicked() {
+                                    ui.copy_text(&tr_txt);
+                                    self.toast("已复制译文");
+                                }
+                                if ui.button("朗读译文").outline().small().clicked() {
+                                    self.speak_translated_text(&tr_txt);
+                                }
+                            });
                         }
-                    } else {
-                        ui.text(&p.translated).text_size(14).line_height(22).text_color(theme_fg).w(274.0);
-                        let tr_txt = p.translated.clone();
-                        ui.row().gap(6.0).children(|ui| {
-                            if ui.button("朗读译文").outline().small().clicked() {
-                                self.speak_translated_text(&tr_txt);
-                            }
-                            if ui.button("复制译文").outline().small().clicked() {
-                                ui.copy_text(&tr_txt);
-                                self.toast("已复制译文");
-                            }
-                        });
                     }
-                } else {
-                    ui.text("点选正文一句后点上方「译当前句」，或直接点正文里的「译这句」。").text_size(11).line_height(17).text_color(muted_fg).w(274.0);
-                }
-            });
+                });
+            }
         });
     }
 
@@ -495,25 +455,7 @@ impl ReaderApp {
                     }
                 }
             });
-
-            // PDF 书时提供断行重排开关
-            if self.book.as_ref().map(|b| b.format == crate::model::BookFormat::Pdf).unwrap_or(false) {
-                ui.row().w(296.0).items_center().gap(6.0).children(|ui| {
-                    ui.text("PDF 断行").text_size(12).text_color(muted_fg).w(52.0);
-                    for on in [true, false] {
-                        let label = if on { "重排开" } else { "重排关" };
-                        let b = if self.settings.pdf_reflow == on { ui.button(label).primary().small() } else { ui.button(label).outline().small() };
-                        if b.clicked() && self.settings.pdf_reflow != on {
-                            self.settings.pdf_reflow = on;
-                            self.save_settings_now();
-                            if let Some(bk) = &mut self.book { bk.set_pdf_reflow(on); }
-                            self.dirty_page = true;
-                            self.dirty_cast = true;
-                            self.ensure_page_current();
-                        }
-                    }
-                });
-            }
         });
     }
 }
+

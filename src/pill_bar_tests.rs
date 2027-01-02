@@ -186,3 +186,32 @@ fn bubbles_are_exclusive_and_close_on_outside_click() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+
+#[test]
+fn right_companion_translate_sidebar_is_removed_and_voices_in_settings() {
+    let (dir, mut app) = open_sample_app("no_right_bar");
+    app.show_right = true; // 即使旧设置 show_right_panel=true，阅读页也不再画右栏也不留 348 空白
+    let mut h = HeadlessUi::new(1360.0, 880.0, 1.0);
+    h.step(&mut app, 5, 20);
+
+    // 全屏「伴读」按钮只有工具条那一处（没有右栏 segmented Tab 或右侧按钮）
+    assert_eq!(count_btn(&h, "伴读"), 1, "伴读按钮只应出现在底部工具条一处，右侧栏不应再出现伴读");
+    assert_eq!(count_btn(&h, "翻译"), 1, "翻译按钮只应出现在底部工具条一处");
+    assert!(!has_btn(&h, "面板"), "顶栏右侧面板开关已移除");
+    assert!(!h.has_label("有声书多角色"), "未打开气泡时屏幕上没有伴读开关");
+
+    let (cw_true, _) = app.epub_page_metrics();
+    app.show_right = false;
+    let (cw_false, _) = app.epub_page_metrics();
+    assert!((cw_true - cw_false).abs() < 0.01, "右栏宽度不再影响正文版心宽：{cw_true} vs {cw_false}");
+
+    // 精细角色声线在设置页「角色声线」卡
+    app.close_to_library();
+    app.open_settings_page();
+    h.step(&mut app, 5, 20);
+    assert!(h.has_label("角色声线"), "设置页应展示角色声线精细配置卡");
+    assert!(h.has_label("自动配声") && h.has_label("重找角色"));
+
+    let _ = fs::remove_dir_all(&dir);
+}

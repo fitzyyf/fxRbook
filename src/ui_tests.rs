@@ -6,7 +6,7 @@ use std::sync::{Arc, atomic::AtomicBool};
 use std::time::{Duration, Instant};
 
 use crate::preview::HeadlessUi;
-use crate::state::{ReaderApp, RightTab};
+use crate::state::ReaderApp;
 use crate::translate::TranslateEngine;
 
 fn temp_app_dir(tag: &str) -> std::path::PathBuf {
@@ -77,20 +77,19 @@ fn ui_companion_to_translate_click_flow_renders_result() {
     let mut h = HeadlessUi::new(1440.0, 920.0, 1.0);
     h.step(&mut app, 5, 16);
 
-    assert!(h.has_label("朗读本页"), "底部应有「朗读本页」按钮。现有文本：{:?}", &h.all_texts()[..h.all_texts().len().min(30)]);
-    assert!(h.has_label("有声书多角色"), "右侧伴读面板应展示有声书开关");
+    assert!(h.has_label("朗读本页"), "底部应有「朗读本页」按钮");
+    assert!(!h.has_label("有声书多角色"), "右侧面板已移除，未打开伴读气泡前不应显示多角色开关");
 
-    // 切到右侧栏翻译 Tab（底部工具条另有「翻译」气泡按钮，按右侧面板 x 区域坐标精确点击右栏 Tab）
-    let tab_xy = h.ctx.accessibility().nodes.iter().find_map(|(_, n)| {
-        if n.label() == Some("翻译") {
-            n.bounds().and_then(|r| if r.x0 > 1440.0 - 345.0 { Some(((r.x0 + r.x1) / 2.0, (r.y0 + r.y1) / 2.0)) } else { None })
-        } else { None }
-    }).expect("找到右侧栏内的「翻译」Tab");
-    h.click_point(&mut app, tab_xy.0 as f32, tab_xy.1 as f32);
-    h.step(&mut app, 2, 16);
-    assert_eq!(app.right_tab, RightTab::Translate, "点击「翻译」后 right_tab 应变");
+    // 打开工具条「伴读」气泡 -> 显示多角色开关
+    assert!(h.click_label(&mut app, "伴读", true));
+    h.step(&mut app, 3, 16);
+    assert_eq!(app.bubble_kind, 1);
+    assert!(h.has_label("有声书多角色"), "伴读气泡内显示多角色开关");
 
-    // 点击「译当前句」走后台 worker -> 结果回填 -> 渲染到控件树
+    // 切到工具条「翻译」气泡 -> 点击「译当前句」走后台 worker 回填译文
+    assert!(h.click_label(&mut app, "翻译", true));
+    h.step(&mut app, 3, 16);
+    assert_eq!(app.bubble_kind, 2, "点击工具条「翻译」切换为翻译气泡");
     assert!(h.click_label(&mut app, "译当前句", true), "应能点击「译当前句」按钮");
 
     let start = Instant::now();
@@ -98,23 +97,22 @@ fn ui_companion_to_translate_click_flow_renders_result() {
     while start.elapsed() < Duration::from_secs(8) {
         h.step(&mut app, 4, 25);
         std::thread::sleep(Duration::from_millis(40));
+        if app.bubble_kind != 2 {
+            let _ = h.click_label(&mut app, "翻译", true);
+            h.step(&mut app, 2, 16);
+        }
         if h.has_label("今晚的星星很亮") && h.has_label("译文已就绪") {
             rendered_ok = true;
             break;
         }
     }
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
-    assert!(rendered_ok, "译文应真实显示在界面控件树里。当前文本：{:?}", h.all_texts());
+    assert!(rendered_ok, "译文应真实显示在翻译气泡里。当前文本：{:?}", h.all_texts());
 
-    // 切回右栏伴读 Tab（避开底部工具条同名的「伴读」气泡按钮，按右栏区域坐标精确点击）
-    let c_xy = h.ctx.accessibility().nodes.iter().find_map(|(_, n)| {
-        if n.label() == Some("伴读") {
-            n.bounds().and_then(|r| if r.x0 > 1440.0 - 345.0 { Some(((r.x0 + r.x1) / 2.0, (r.y0 + r.y1) / 2.0)) } else { None })
-        } else { None }
-    }).expect("找到右侧栏内的「伴读」Tab");
-    h.click_point(&mut app, c_xy.0 as f32, c_xy.1 as f32);
-    h.step(&mut app, 2, 16);
-    assert_eq!(app.right_tab, RightTab::Companion);
+    // 切回伴读气泡
+    assert!(h.click_label(&mut app, "伴读", true));
+    h.step(&mut app, 3, 16);
+    assert_eq!(app.bubble_kind, 1, "点击工具条「伴读」切回伴读气泡");
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -175,7 +173,11 @@ fn ui_keyboard_page_turn_and_multi_role_toggle() {
 
     // 多角色开关（switch aria label 通常含「有声书多角色」）
     let before = app.settings.multi_role;
-    assert!(h.click_label(&mut app, "有声书多角色", false), "应能点击有声书多角色开关");
+    if app.bubble_kind != 1 {
+        assert!(h.click_label(&mut app, "伴读", true), "先打开伴读气泡");
+        h.step(&mut app, 3, 16);
+    }
+    assert!(h.click_label(&mut app, "有声书多角色", false), "应能在伴读气泡点击有声书多角色开关");
     assert_ne!(app.settings.multi_role, before, "开关切换后 multi_role 应翻转");
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -287,17 +289,10 @@ fn ui_parallel_compare_left_source_right_translation_and_click_highlight() {
     println!("[parallel geometry] left0={:?} right0={:?} left1={:?}", rect_l0, rect_r0, rect_l1);
     // 1) 原文在左，译文在右
     assert!(rect_l0.x0 < rect_r0.x0 - 100.0, "原文必须位于左半侧，译文位于右半侧：left_x={} right_x={}", rect_l0.x0, rect_r0.x0);
-    // 右侧面板（伴读/翻译分段或标题）左边缘坐标：中央对照译文不得越过它
-    let panel_left_x = {
-        let tree = h.ctx.accessibility();
-        tree.nodes.iter().find_map(|(_, n)| {
-            let is_it = n.label().map(|l| l.contains("翻译服务")).unwrap_or(false) || n.value().map(|v| v.contains("翻译服务")).unwrap_or(false);
-            if is_it { n.bounds().map(|b| b.x0) } else { None }
-        }).expect("找到右侧翻译引擎标签矩形")
-    };
-    println!("[parallel bounds] left_r_col_end={} right_panel_left={}", rect_r0.x1, panel_left_x);
-    assert!(rect_r0.x1 < panel_left_x - 4.0, "右栏译文不得越过右侧面板左边缘（右面板被挤出屏幕即为溢出）：right_col_end={} panel_left={}", rect_r0.x1, panel_left_x);
-    assert!(panel_left_x < 1200.0, "右侧面板左边缘应保持在窗口右侧内侧（不被挤到窗口外）：panel_left={panel_left_x}");
+    // 右侧面板已移除：中央对照译文不得越过窗口右边缘（被挤出屏幕即为溢出）
+    let win_right_x: f64 = 1440.0;
+    println!("[parallel bounds] right_col_end={} window_right={}", rect_r0.x1, win_right_x);
+    assert!(rect_r0.x1 < win_right_x - 8.0, "右栏译文不得越出窗口右边缘：right_col_end={} win_right={}", rect_r0.x1, win_right_x);
     // 2) 同一段的原文与译文在同一水平行（y 顶部接近）
     assert!((rect_l0.y0 - rect_r0.y0).abs() < 24.0, "同一段左右应水平对齐：left_y={} right_y={}", rect_l0.y0, rect_r0.y0);
     // 第二段在第一段下方

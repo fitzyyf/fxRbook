@@ -80,11 +80,11 @@ fn narrow_window_auto_falls_back_two_column_to_single_everywhere() {
     app.show_right = false;
     assert_eq!(crate::reading_focus::effective_read_layout_mode(1, app.last_viewport.0, app.show_left, app.show_right, false, 18.0), 1);
 
-    // 窄窗口 960 同时开左右两个面板：stage_w = 960-240-348=372 -> 两栏各 134pt 太窄，必须全部退回单栏几何与单页翻步
-    app.last_viewport = (960.0, 860.0);
+    // 右侧面板已移除；窄窗口 760 开左目录（舞台 524）单栏内宽不足 300，必须退回单栏
+    app.last_viewport = (760.0, 860.0);
     app.show_left = true;
     app.show_right = true;
-    assert_eq!(crate::reading_focus::effective_read_layout_mode(1, app.last_viewport.0, app.show_left, app.show_right, false, 18.0), 0);
+    assert_eq!(crate::reading_focus::effective_read_layout_mode(1, app.last_viewport.0, app.show_left, false, false, 18.0), 0);
 
     let dir = PathBuf::from(std::env::temp_dir().join(format!("fxr_eff_col_files_{}", std::process::id())));
     let _ = fs::remove_dir_all(&dir);
@@ -94,7 +94,7 @@ fn narrow_window_auto_falls_back_two_column_to_single_everywhere() {
     app.open_book(&epub).unwrap();
     app.go_to_page(0, false);
     app.ensure_page_current();
-    app.last_viewport = (960.0, 860.0);
+    app.last_viewport = (760.0, 860.0);
     app.dirty_page = true;
     app.ensure_page_current();
     assert!(app.view_columns.is_empty(), "窄窗口退化单栏时不应构造双栏合成快照");

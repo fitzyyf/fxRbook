@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use crate::persist::TtsMode;
 use crate::preview::HeadlessUi;
-use crate::state::{ReaderApp, RightTab};
+use crate::state::ReaderApp;
 use crate::translate::TranslateEngine;
 
 fn tdir(tag: &str) -> PathBuf {
@@ -50,8 +50,6 @@ fn voice_change_undo_stack_restores_settings_and_ui_button_works() {
     let mut app = ReaderApp::new(dir.clone(), true, None);
     app.force_silent_tts = true;
     app.update_auto_checked = true;
-    app.show_right = true;
-    app.right_tab = RightTab::Companion;
 
     let orig_multi = app.settings.multi_role;
     let orig_mode = app.settings.tts_mode;
@@ -76,7 +74,9 @@ fn voice_change_undo_stack_restores_settings_and_ui_button_works() {
     app.set_multi_role(!orig_multi);
     let mut h = HeadlessUi::new(1280.0, 880.0, 1.0);
     h.step(&mut app, 5, 20);
-    assert!(h.has_label("撤销"), "伴读面板 12 秒内应显示撤销按钮");
+    assert!(h.click_label(&mut app, "伴读", true), "打开伴读气泡");
+    h.step(&mut app, 3, 20);
+    assert!(h.has_label("撤销"), "伴读气泡 12 秒内应显示撤销按钮");
     assert!(h.click_label(&mut app, "撤销", true));
     assert_eq!(app.settings.multi_role, orig_multi, "点击面板「撤销」按钮后多角色恢复原值");
 

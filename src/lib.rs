@@ -24,7 +24,6 @@ pub mod ui_kit;
 pub mod views_left;
 pub mod views_center;
 pub mod views_bubbles;
-pub mod views_right;
 pub mod app;
 pub mod preview;
 #[cfg(test)]

@@ -158,7 +158,10 @@ fn ui_switch_tts_engine_between_online_and_system_remaps_voices_and_persists() {
 
     let mut h = HeadlessUi::new(1440.0, 920.0, 1.0);
     h.step(&mut app, 8, 16);
-    assert!(h.has_label("语音引擎"), "伴读面板应显示语音引擎选择器");
+    assert!(h.click_label(&mut app, "伴读", true), "点击工具条伴读打开气泡");
+    h.step(&mut app, 3, 16);
+    assert_eq!(app.bubble_kind, 1);
+    assert!(h.has_label("声音"), "伴读气泡应显示声音引擎切换行");
     assert!(h.has_label("在线自然声") && h.has_label("系统语音"), "应有在线自然声与系统语音两个可选项");
 
     // 切到系统语音

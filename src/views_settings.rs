@@ -145,6 +145,66 @@ impl ReaderApp {
                             });
                         });
 
+                        // 角色声线精细调整（收在设置页；阅读页气泡只保留快捷开关）
+                        ui.column().w(col_w).bg(surf).rounded(10).p(14).gap(8).children(|ui| {
+                            ui.row().w(col_w - 28.0).items_center().justify_between().children(|ui| {
+                                ui.text("角色声线").font_medium().text_size(14).text_color(fg);
+                                ui.row().items_center().gap(6.0).children(|ui| {
+                                    if ui.button("重找角色").outline().small().tooltip("重新识别本书角色，不改动已设定的声线").clicked() {
+                                        self.rescan_speakers();
+                                    }
+                                    if ui.button("自动配声").outline().small().tooltip("按角色自动分配不同声线").clicked() {
+                                        self.reset_roles_auto();
+                                    }
+                                });
+                            });
+
+                            let mut role_rows = self.role_configs.clone();
+                            role_rows.sort_by_key(|c| {
+                                let is_narr = c.speaker == crate::casting::NARRATOR;
+                                if is_narr { 0u8 } else { 1u8 }
+                            });
+                            if role_rows.is_empty() {
+                                ui.text("打开一本书并开启有声书多角色后，可在此为每个角色微调声线。").text_size(12).text_color(muted_fg);
+                            } else {
+                                let mut role_pick: Option<(String, String)> = None;
+                                for cfg in role_rows.iter().take(8) {
+                                    let speaker = cfg.speaker.clone();
+                                    let is_exp = self.expanded_role.as_deref() == Some(cfg.speaker.as_str());
+                                    ui.column().w(col_w - 28.0).gap(4.0).children(|ui| {
+                                        ui.row().w(col_w - 28.0).items_center().gap(6.0).children(|ui| {
+                                            ui.text(&cfg.speaker).text_size(12).font_medium().text_color(fg).w(64.0).truncate();
+                                            let sub = cfg.voice_label.split(" · ").next().unwrap_or(&cfg.voice_label).to_string();
+                                            ui.text(crate::ui_kit::truncate_chars(&sub, 10)).text_size(12).text_color(muted_fg).w_fill().truncate();
+                                            if ui.button("试听").outline().small().aria_label(format!("设置试听角色 {}", speaker)).clicked() {
+                                                self.preview_role(&speaker);
+                                            }
+                                            let tl = if is_exp { "收起" } else { "微调" };
+                                            if ui.button(tl).outline().small().aria_label(format!("设置微调角色 {}", speaker)).clicked() {
+                                                self.expanded_role = if is_exp { None } else { Some(speaker.clone()) };
+                                            }
+                                        });
+                                        if is_exp {
+                                            let mut vid = cfg.voice_id.clone();
+                                            let voice_opts = self.voice_options_for_book();
+                                            if ui.select(&mut vid, &voice_opts).w(col_w - 56.0).small().response().changed() {
+                                                role_pick = Some((speaker.clone(), vid));
+                                            }
+                                        }
+                                    });
+                                }
+                                if let Some((sp, new_vid)) = role_pick {
+                                    if let Some(mut c2) = self.role_configs.iter().find(|c| c.speaker == sp).cloned() {
+                                        c2.voice_id = new_vid.clone();
+                                        for (vid, lbl) in self.voice_options_for_book() {
+                                            if vid == new_vid { c2.voice_label = lbl; break; }
+                                        }
+                                        self.update_role_config(c2, true);
+                                    }
+                                }
+                            }
+                        });
+
                         // 阅读排版：专注样式与书架视图
                         ui.column().w(col_w).bg(surf).rounded(10).p(14).gap(10).children(|ui| {
                             ui.text("阅读排版").font_medium().text_size(14).text_color(fg);

@@ -16,7 +16,6 @@ impl ReaderApp {
         let title = self.book.as_ref().map(|b| b.title.clone()).unwrap_or_default();
         let bookmarked = self.is_bookmarked_current_page();
         let show_left = self.show_left;
-        let show_right = self.show_right;
         let font_size_u = self.settings.font_size.round() as i32;
         let pdf_zoom_pct = (self.pdf_zoom * 100.0).round() as i32;
         let has_hits = !self.search_hits.is_empty();
@@ -150,17 +149,6 @@ impl ReaderApp {
                 };
                 if bm_btn.aria_label("书签").clicked() {
                     self.toggle_bookmark_current_page();
-                }
-
-                let rbtn = if show_right {
-                    ui.button("面板").outline().small().icon(IconName::PanelRight).icon_only().tooltip("收起伴读/翻译面板")
-                } else {
-                    ui.button("面板").ghost().small().icon(IconName::PanelRight).icon_only().tooltip("展开伴读/翻译面板")
-                };
-                if rbtn.aria_label("面板").clicked() {
-                    self.show_right = !self.show_right;
-                    self.settings.show_right_panel = self.show_right;
-                    self.save_settings_now();
                 }
 
                 if ui.button("导入").outline().small().small().clicked() {
@@ -371,9 +359,6 @@ impl App for ReaderApp {
                         self.draw_left_sidebar(ui);
                     }
                     self.draw_center_stage(ui);
-                    if self.show_right {
-                        self.draw_right_panel(ui);
-                    }
                 });
             });
         }

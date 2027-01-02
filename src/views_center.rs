@@ -49,7 +49,7 @@ impl ReaderApp {
         ui.column().w_fill().h_fill().bg(center_bg).children(|ui| {
             ui.row().w_fill().px(16.0).pt(9.0).pb(7.0).items_center().justify_between().gap(12.0).children(|ui| {
                 let ad_n = if is_parallel { 0 } else { self.book.as_ref().map(|b| b.ad_filtered_count()).unwrap_or(0) };
-                let stage_w = self.last_viewport.0 - (if self.show_left { 236.0 } else { 0.0 }) - (if self.show_right { 348.0 } else { 0.0 });
+                let stage_w = self.last_viewport.0 - (if self.show_left { 236.0 } else { 0.0 }) - (0.0);
                 let chap_w = (stage_w - 210.0 - if ad_n > 0 { 128.0 } else { 0.0 }).clamp(60.0, 760.0);
                 let recent_qs: Vec<String> = self.settings.recent_searches.iter().take(3).cloned().collect();
                 let show_recent = self.search_box_focused && !recent_qs.is_empty();
@@ -111,7 +111,7 @@ impl ReaderApp {
             // 2px 极细全书进度线（借 Torto 阅读进度感思路，零额外高度文字）
             {
                 let left_w = if self.show_left { 236.0 } else { 0.0 };
-                let right_w = if self.show_right { 348.0 } else { 0.0 };
+                let right_w = 0.0;
                 let track_w = (self.last_viewport.0 - left_w - right_w).max(0.0).floor();
                 let fill_w = (track_w * progress).clamp(0.0, track_w).floor();
                 let bar_c = Color::hex(0x2E6F68);
@@ -142,7 +142,7 @@ impl ReaderApp {
     fn draw_pdf_original(&mut self, ui: &mut Ui<'_>) {
         let page = self.page_index;
         let left_w = if self.show_left { 236.0 } else { 0.0 };
-        let right_w = if self.show_right { 348.0 } else { 0.0 };
+        let right_w = 0.0;
         let center_w = self.last_viewport.0 - left_w - right_w;
         let max_w = (center_w - 40.0).max(260.0) * self.pdf_zoom;
         let avail_h = ((self.last_viewport.1 - 190.0).max(320.0)) * self.pdf_zoom;
@@ -394,8 +394,8 @@ impl ReaderApp {
         }
 
         let (cw, ch) = self.epub_page_metrics();
-        let is_two_col = crate::reading_focus::effective_read_layout_mode(self.settings.read_layout_mode, self.last_viewport.0, self.show_left, self.show_right, self.page_compare, self.settings.font_size) == 1;
-        let is_cont = crate::reading_focus::effective_read_layout_mode(self.settings.read_layout_mode, self.last_viewport.0, self.show_left, self.show_right, self.page_compare, self.settings.font_size) == 2;
+        let is_two_col = crate::reading_focus::effective_read_layout_mode(self.settings.read_layout_mode, self.last_viewport.0, self.show_left, false, self.page_compare, self.settings.font_size) == 1;
+        let is_cont = crate::reading_focus::effective_read_layout_mode(self.settings.read_layout_mode, self.last_viewport.0, self.show_left, false, self.page_compare, self.settings.font_size) == 2;
         let card_w = if is_two_col { cw * 2.0 + 28.0 + 48.0 } else { cw + 48.0 };
         // 纸卡绘制高度始终按舞台满高度铺满（与内联双语的翻译分页内容预算解耦，绝不把纸卡变矮）
         let banner_res_c = if self.update_state.kind != crate::updater::UpdateUiKind::Hidden { 48.0 } else { 0.0 };
@@ -715,7 +715,7 @@ impl ReaderApp {
         let total_count = rows.len();
 
         let left_w = if self.show_left { 236.0 } else { 0.0 };
-        let right_w = if self.show_right { 348.0 } else { 0.0 };
+        let right_w = 0.0;
         let center_w = self.last_viewport.0 - left_w - right_w;
         let card_w_max = (center_w - 28.0).max(340.0);
         let col_inner_w = ((card_w_max - 32.0 - 20.0 - 16.0) / 2.0).max(130.0).floor();

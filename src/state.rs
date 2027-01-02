@@ -293,7 +293,7 @@ impl ReaderApp {
         library.sort_by_key(|e| std::cmp::Reverse(e.last_opened));
 
         let (tr_tx, tr_rx) = spawn_translation_worker();
-        let show_right = settings.show_right_panel;
+        let show_right = false; // 右侧伴读/翻译栏已收进底部工具条气泡，不再展示
         let show_left = settings.show_left_toc;
         let initial_dark_ui = settings.paper_theme.is_night();
         let (ocr_tx_c, ocr_rx_c) = pdf_ocr_bg::spawn_pdf_ocr_worker();
@@ -798,7 +798,7 @@ impl ReaderApp {
             self.view_columns.clear();
             // 双栏或按章连续滑动：把对应页合成一份连续文本快照存入 current_snap，使选中/翻译/朗读按原字节区间零偏移工作
             let is_reflow_text = self.book.as_ref().map(|b| b.format == crate::model::BookFormat::Epub || self.settings.pdf_text_mode).unwrap_or(false);
-            let eff_mode = crate::reading_focus::effective_read_layout_mode(self.settings.read_layout_mode, self.last_viewport.0, self.show_left, self.show_right, self.page_compare, self.settings.font_size);
+            let eff_mode = crate::reading_focus::effective_read_layout_mode(self.settings.read_layout_mode, self.last_viewport.0, self.show_left, false, self.page_compare, self.settings.font_size);
             if !self.page_compare && eff_mode != 0 && is_reflow_text && pc > 0 {
                 if let Some(b) = &mut self.book {
                     if eff_mode == 1 {
@@ -861,7 +861,7 @@ impl ReaderApp {
     /// 返回正文内宽 cw 与分页正文高预算 ch（draw_text_page 的纸卡内宽 = cw、内高 = ch + 安全余量，两者严格同源）
     pub(crate) fn epub_page_metrics(&self) -> (f32, f32) {
         let left_w = if self.show_left { 240.0 } else { 0.0 };
-        let right_w = if self.show_right { 348.0 } else { 0.0 };
+        let right_w = 0.0;
         let stage_w = (self.last_viewport.0 - left_w - right_w).max(320.0);
         // 黄金行宽：约 40~42 个汉字宽（font 18 时约 756pt），不再写死窄版心
         let max_cw = (self.settings.font_size * 42.0).clamp(680.0, 1000.0);
@@ -874,7 +874,7 @@ impl ReaderApp {
             // 内联双语每段下多一段译文（约占原文高度的 1.6~2 倍），每页原文预算收紧到 ~48% 保证整页双语刚好一张纸内
             ch = (ch * 0.62).max(180.0);
         }
-        let eff_mode = crate::reading_focus::effective_read_layout_mode(self.settings.read_layout_mode, self.last_viewport.0, self.show_left, self.show_right, self.page_compare, self.settings.font_size);
+        let eff_mode = crate::reading_focus::effective_read_layout_mode(self.settings.read_layout_mode, self.last_viewport.0, self.show_left, false, self.page_compare, self.settings.font_size);
         if eff_mode == 1 {
             let max_col = (self.settings.font_size * 38.0).clamp(300.0, 640.0);
             let col_cw = (((stage_w - 80.0) - 24.0) / 2.0).min(max_col).max(220.0);
@@ -1850,7 +1850,7 @@ impl ReaderApp {
 
     /// 底栏与键盘 ←/→ 使用的智能翻步：双栏一次两页，连续滑动按章跳，其余按一页
     fn eff_read_mode(&self) -> u8 {
-        crate::reading_focus::effective_read_layout_mode(self.settings.read_layout_mode, self.last_viewport.0, self.show_left, self.show_right, self.page_compare, self.settings.font_size)
+        crate::reading_focus::effective_read_layout_mode(self.settings.read_layout_mode, self.last_viewport.0, self.show_left, false, self.page_compare, self.settings.font_size)
     }
 
     pub fn go_step_prev(&mut self) {
